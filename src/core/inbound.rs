@@ -16,7 +16,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use super::model::{AgentState, PaneSnapshot};
+use super::model::{pane_matches, AgentState, PaneSnapshot};
 
 /// Event ids remembered for de-duplication.
 const SEEN_CAP: usize = 2048;
@@ -126,21 +126,9 @@ pub fn parse(content: &str, bot_names: &[String], machine: &str) -> Parsed {
     })
 }
 
-fn ws_label(p: &PaneSnapshot) -> &str {
-    p.workspace_label.as_deref().unwrap_or(&p.workspace_id)
-}
-
-/// Is `pane` on the allowlist? Rules: `workspace/label` as shown on the board,
-/// a pane id, or `workspace/*` for every pane in a workspace.
+/// Is `pane` on the allowlist? See [`pane_matches`] for the rule syntax.
 pub fn pane_allowed(rules: &[String], pane: &PaneSnapshot) -> bool {
-    let display = pane.display_name();
-    rules.iter().any(|r| {
-        let r = r.trim();
-        if let Some(ws) = r.strip_suffix("/*") {
-            return ws.eq_ignore_ascii_case(ws_label(pane));
-        }
-        r.eq_ignore_ascii_case(&display) || r == pane.pane_id
-    })
+    pane_matches(rules, pane)
 }
 
 /// Find the one pane `token` names: pane id, `workspace/label`, or bare label.
@@ -477,6 +465,7 @@ mod tests {
         assert!(pane_allowed(&rules(&["CW/*"]), &p));
         assert!(!pane_allowed(&rules(&["Ops/*", "CW/web", "w1:p3"]), &p));
         assert!(!pane_allowed(&[], &p));
+        assert!(pane_allowed(&rules(&["*"]), &p));
         let unlabelled = pane("w1:p3", "CW", None, AgentState::Idle);
         assert!(pane_allowed(&rules(&["CW/w1:p3"]), &unlabelled));
     }
