@@ -105,4 +105,7 @@ pub struct BridgeEvent {
     pub kind: EventKind,
     pub from: Option<AgentState>,
     pub pane: PaneSnapshot,
+    /// Why it is blocked / what it said, from a Claude Code hook note (v0.3).
+    /// Only set when `buzz.include_hook_text` is on.
+    pub detail: Option<String>,
 }

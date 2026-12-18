@@ -1,16 +1,20 @@
 //! The daemon's brain: feed it snapshots, get back messages to post.
 
+use std::collections::HashMap;
 use std::time::Instant;
 
 use super::board::render_message;
 use super::diff::{diff, index, PaneMap};
-use super::model::PaneSnapshot;
+use super::hooks::{HookKind, NoteBook, Notes};
+use super::model::{AgentState, PaneSnapshot};
 use super::throttle::{Throttle, ThrottleConfig};
 
 pub struct Bridge {
     machine: String,
     prev: Option<PaneMap>,
     throttle: Throttle,
+    /// Unix seconds each pane was last seen entering `working`.
+    turn_start: HashMap<String, u64>,
 }
 
 impl Bridge {
@@ -19,21 +23,81 @@ impl Bridge {
             machine: machine.into(),
             prev: None,
             throttle: Throttle::new(throttle),
+            turn_start: HashMap::new(),
         }
     }
 
-    /// Process one poll. The first call only records a baseline, so starting
-    /// the daemon never floods the channel with the current state.
+    /// Process one poll without hook notes.
+    #[cfg(test)]
     pub fn step(&mut self, panes: &[PaneSnapshot], now: Instant) -> Option<String> {
+        self.step_with(panes, now, 0, &Notes::new())
+    }
+
+    /// Process one poll. The first call only records a baseline, so starting
+    /// the daemon never floods the channel with the current state. `notes`
+    /// (Claude Code hook notes, empty unless enabled) enrich the events.
+    pub fn step_with(
+        &mut self,
+        panes: &[PaneSnapshot],
+        now: Instant,
+        now_unix: u64,
+        notes: &Notes,
+    ) -> Option<String> {
+        self.track_turns(panes, now_unix);
         let prev = self.prev.replace(index(panes))?;
         let live: Vec<&str> = panes.iter().map(|p| p.pane_id.as_str()).collect();
         self.throttle.forget_except(&live);
-        let admitted = self.throttle.admit(diff(&prev, panes), now)?;
+        let mut admitted = self.throttle.admit(diff(&prev, panes), now)?;
+        let book = self.book(notes, now_unix);
+        for ev in &mut admitted.events {
+            ev.detail = book.for_event(ev);
+        }
         Some(render_message(
             &self.machine,
             &admitted.events,
             admitted.suppressed,
         ))
+    }
+
+    /// Board details: the current Notification note of each blocked pane.
+    pub fn board_details(
+        &self,
+        panes: &[PaneSnapshot],
+        notes: &Notes,
+        now_unix: u64,
+    ) -> HashMap<String, String> {
+        let book = self.book(notes, now_unix);
+        panes
+            .iter()
+            .filter(|p| p.is_agent() && p.state == AgentState::Blocked)
+            .filter_map(|p| {
+                book.detail(&p.pane_id, HookKind::Notification)
+                    .map(|d| (p.pane_id.clone(), d))
+            })
+            .collect()
+    }
+
+    fn book<'a>(&'a self, notes: &'a Notes, now_unix: u64) -> NoteBook<'a> {
+        NoteBook {
+            notes,
+            turn_start: &self.turn_start,
+            now: now_unix,
+        }
+    }
+
+    /// Record when each pane starts a turn (enters `working`). The baseline
+    /// poll records nothing: a pane already working has an unknown start.
+    fn track_turns(&mut self, panes: &[PaneSnapshot], now_unix: u64) {
+        if let Some(prev) = &self.prev {
+            for p in panes.iter().filter(|p| p.state == AgentState::Working) {
+                let was = prev.get(&p.pane_id).map(|q| q.state);
+                if was != Some(AgentState::Working) {
+                    self.turn_start.insert(p.pane_id.clone(), now_unix);
+                }
+            }
+        }
+        self.turn_start
+            .retain(|id, _| panes.iter().any(|p| &p.pane_id == id));
     }
 }
 
@@ -81,6 +145,76 @@ mod tests {
         assert!(done.contains("finished (done)"), "{done}");
         // Nothing changes -> nothing posted.
         assert_eq!(b.step(&[pane("p1", AgentState::Done)], t0 + s(15)), None);
+    }
+
+    fn stop_note(at: u64, text: &str) -> Notes {
+        use crate::core::hooks::{HookKind, HookNote};
+        Notes::from([(
+            "p1".to_string(),
+            HookNote {
+                pane_id: "p1".into(),
+                kind: HookKind::Stop,
+                text: text.into(),
+                at,
+            },
+        )])
+    }
+
+    #[test]
+    fn finished_message_carries_this_turns_stop_note_only() {
+        let mut b = Bridge::new("box", ThrottleConfig::default());
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        let none = Notes::new();
+        b.step_with(&[pane("p1", AgentState::Idle)], t0, 100, &none);
+        b.step_with(&[pane("p1", AgentState::Working)], t0 + s(3), 103, &none);
+        // A note from before this turn started is stale.
+        let msg = b
+            .step_with(
+                &[pane("p1", AgentState::Done)],
+                t0 + s(6),
+                106,
+                &stop_note(90, "old turn"),
+            )
+            .unwrap();
+        assert!(!msg.contains("old turn"), "{msg}");
+        b.step_with(&[pane("p1", AgentState::Working)], t0 + s(200), 300, &none);
+        let msg = b
+            .step_with(
+                &[pane("p1", AgentState::Done)],
+                t0 + s(400),
+                500,
+                &stop_note(499, "Shipped the fix"),
+            )
+            .unwrap();
+        assert!(msg.ends_with("— “Shipped the fix”"), "{msg}");
+    }
+
+    #[test]
+    fn board_details_only_for_blocked_panes() {
+        use crate::core::hooks::{HookKind, HookNote};
+        let mut b = Bridge::new("box", ThrottleConfig::default());
+        let t0 = Instant::now();
+        let mut notes = Notes::new();
+        for id in ["p1", "p2"] {
+            notes.insert(
+                id.into(),
+                HookNote {
+                    pane_id: id.into(),
+                    kind: HookKind::Notification,
+                    text: "needs permission".into(),
+                    at: 1000,
+                },
+            );
+        }
+        let panes = [
+            pane("p1", AgentState::Blocked),
+            pane("p2", AgentState::Working),
+        ];
+        b.step_with(&panes, t0, 1000, &notes);
+        let d = b.board_details(&panes, &notes, 1000);
+        assert_eq!(d.len(), 1);
+        assert_eq!(d["p1"], "needs permission");
     }
 
     #[test]
