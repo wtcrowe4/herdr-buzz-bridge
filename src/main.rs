@@ -47,6 +47,8 @@ enum Command {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+    // wss:// needs a process-wide rustls provider; nothing else selects one.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let config_path = match cli.config {
         Some(p) => p,
         None => config::default_config_path()?,
