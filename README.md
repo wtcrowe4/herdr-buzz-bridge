@@ -92,6 +92,9 @@ Use a throwaway config while developing: `XDG_CONFIG_HOME=/tmp/hb cargo run -- i
 [`block/buzz@af7430b2`](https://github.com/block/buzz/commit/af7430b27f228583df270f1c65befba66b7ac0ae)
 (`af7430b27f228583df270f1c65befba66b7ac0ae`). The relay client is modelled on that commit's
 `examples/countdown-bot`. Bump the `rev` in `Cargo.toml` deliberately and update this line.
+Live-tested against a self-hosted relay running the same commit (`ghcr.io/block/buzz:sha-af7430b`):
+NIP-42 auth, profile, kind:9000 `role=bot` self-add and kind:9 posts all accepted.
+Older relay builds may reject the self-add; then add the bot to the channel as an admin.
 
 **Layout** (ports and adapters):
 
