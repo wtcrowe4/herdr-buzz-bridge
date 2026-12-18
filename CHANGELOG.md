@@ -6,6 +6,15 @@ All notable changes to this project are documented here. Format follows
 ## [Unreleased]
 
 ### Added
+- Live board (v0.2): the daemon keeps its own marked section of the channel
+  canvas (kind 40100) up to date. Read-splice-write with compare-and-swap
+  (`expected-revision`, SDK writer-discipline timestamps), retry on conflict,
+  so other hosts' sections and human edits survive. Writes only on change
+  (`board.min_interval_secs`, default 15) plus a periodic refresh
+  (`board.refresh_secs`, default 600); "stopped" marker on clean shutdown.
+  `[board] enabled = false` turns it off.
+- `doctor` reports the board settings and, online, whether the canvas is
+  readable and this host's section exists.
 - `daemon`: polls herdr (socket API or CLI) and posts `-> blocked` and
   `working/blocked -> done/idle` transitions to a Buzz channel; startup baseline,
   per-pane cooldown, rate limit with skipped-count, reconnect with backoff,

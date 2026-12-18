@@ -6,7 +6,9 @@ use anyhow::{bail, Result};
 use nostr::ToBech32;
 
 use crate::buzz::relay::{Membership, RelayClient};
+use crate::buzz::BuzzSink;
 use crate::config::{check_key_permissions, load_keys, Config};
+use crate::core::canvas::begin_marker;
 use crate::herdr::HerdrSource;
 
 #[derive(Default)]
@@ -75,6 +77,15 @@ pub async fn run(config_path: &Path, offline: bool) -> Result<()> {
         Err(e) => r.fail(format!("herdr: {e:#}")),
     }
 
+    if cfg.board.enabled {
+        r.ok(format!(
+            "live board on (canvas section \"{}\", min {}s between revisions, refresh {}s)",
+            cfg.machine, cfg.board.min_interval_secs, cfg.board.refresh_secs
+        ));
+    } else {
+        r.ok("live board off (board.enabled = false)");
+    }
+
     if offline {
         println!("  skip  relay checks (--offline)");
     } else if let Some(keys) = keys {
@@ -113,6 +124,21 @@ async fn relay_checks(cfg: &Config, keys: nostr::Keys, r: &mut Report) -> Result
             r.warn("relay returned no member list for the channel (old relay or wrong channel_id?)")
         }
         Err(e) => r.warn(format!("membership check failed: {e:#}")),
+    }
+    if cfg.board.enabled {
+        match client.get_canvas().await {
+            Ok(Some(head)) => r.ok(format!(
+                "canvas readable ({} bytes; this host's section {})",
+                head.content.len(),
+                if head.content.contains(&begin_marker(&cfg.machine)) {
+                    "present"
+                } else {
+                    "not written yet"
+                }
+            )),
+            Ok(None) => r.ok("canvas readable (empty; the daemon will create it)"),
+            Err(e) => r.warn(format!("canvas read failed: {e:#}")),
+        }
     }
     client.close().await;
     Ok(())

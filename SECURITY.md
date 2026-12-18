@@ -13,9 +13,12 @@
 
 ## What the bot can see and send
 
-v0.1 is **outbound only**. It reads herdr's pane list and posts short status
-lines to one channel: machine label, workspace/pane labels, agent name and
+The bot is **outbound only** (through v0.3). It reads herdr's pane list and
+posts short status lines to one channel, plus a board table in its own section
+of that channel's canvas: machine label, workspace/pane labels, agent name and
 status. It does not read pane output, working directories, or anything else.
+Canvas revisions are kept as history by the relay, so anything the board ever
+showed stays in the canvas history; the same title rule applies to it.
 
 **Terminal titles can leak task names.** Agents (Claude Code and others) write
 their current task into the terminal title, which may name a project, customer,
