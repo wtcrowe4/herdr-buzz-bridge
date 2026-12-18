@@ -71,6 +71,10 @@ pub struct BuzzConfig {
     pub key_file: PathBuf,
     #[serde(default = "default_display_name")]
     pub display_name: String,
+    /// Post terminal titles (agents put their current task there). Off by
+    /// default because titles can leak task names into the channel.
+    #[serde(default)]
+    pub include_titles: bool,
 }
 
 fn default_display_name() -> String {
@@ -224,6 +228,7 @@ key_file = "/tmp/does-not-matter.nsec"
         assert_eq!(c.herdr.source, SourceKind::Socket);
         assert_eq!(c.herdr.poll_interval_secs, 3);
         assert_eq!(c.buzz.display_name, "Herdr Bot");
+        assert!(!c.buzz.include_titles);
         assert_eq!(c.throttle.max_messages, 6);
     }
 
