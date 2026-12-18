@@ -1,0 +1,119 @@
+//! `doctor`: check everything the daemon needs, print one line per check.
+
+use std::path::Path;
+
+use anyhow::{bail, Result};
+use nostr::ToBech32;
+
+use crate::buzz::relay::{Membership, RelayClient};
+use crate::config::{check_key_permissions, load_keys, Config};
+use crate::herdr::HerdrSource;
+
+#[derive(Default)]
+struct Report {
+    failures: usize,
+    warnings: usize,
+}
+
+impl Report {
+    fn ok(&self, msg: impl AsRef<str>) {
+        println!("  ok    {}", msg.as_ref());
+    }
+    fn warn(&mut self, msg: impl AsRef<str>) {
+        self.warnings += 1;
+        println!("  WARN  {}", msg.as_ref());
+    }
+    fn fail(&mut self, msg: impl AsRef<str>) {
+        self.failures += 1;
+        println!("  FAIL  {}", msg.as_ref());
+    }
+}
+
+pub async fn run(config_path: &Path, offline: bool) -> Result<()> {
+    let mut r = Report::default();
+
+    let cfg = match Config::load(config_path) {
+        Ok(c) => {
+            r.ok(format!("config {}", config_path.display()));
+            c
+        }
+        Err(e) => {
+            r.fail(format!("{e:#}"));
+            bail!("doctor: config unusable (try `herdr-buzz init`)");
+        }
+    };
+
+    let keys = match check_key_permissions(&cfg.buzz.key_file)
+        .and_then(|_| load_keys(&cfg.buzz.key_file))
+    {
+        Ok(k) => {
+            r.ok(format!(
+                "bot key {} (mode 600) -> {}",
+                cfg.buzz.key_file.display(),
+                k.public_key().to_bech32()?
+            ));
+            Some(k)
+        }
+        Err(e) => {
+            r.fail(format!("{e:#}"));
+            None
+        }
+    };
+
+    match super::herdr_source(&cfg)?.snapshot().await {
+        Ok(panes) => {
+            let agents = panes.iter().filter(|p| p.is_agent()).count();
+            r.ok(format!(
+                "herdr reachable via {:?}: {} panes, {agents} agents",
+                cfg.herdr.source,
+                panes.len()
+            ));
+            if agents == 0 {
+                r.warn("no agent panes visible (check herdr.workspaces filter)");
+            }
+        }
+        Err(e) => r.fail(format!("herdr: {e:#}")),
+    }
+
+    if offline {
+        println!("  skip  relay checks (--offline)");
+    } else if let Some(keys) = keys {
+        relay_checks(&cfg, keys, &mut r).await?;
+    }
+
+    println!("\n{} failure(s), {} warning(s)", r.failures, r.warnings);
+    if r.failures > 0 {
+        bail!("doctor found problems");
+    }
+    Ok(())
+}
+
+async fn relay_checks(cfg: &Config, keys: nostr::Keys, r: &mut Report) -> Result<()> {
+    let channel = cfg.channel_uuid()?;
+    let mut client = match RelayClient::connect(&cfg.buzz.relay_url, keys, channel).await {
+        Ok(c) => {
+            r.ok("relay reachable, NIP-42 auth accepted (bot is on the relay roster)");
+            c
+        }
+        Err(e) => {
+            r.fail(format!("relay: {e:#}"));
+            return Ok(());
+        }
+    };
+    match client.channel_membership().await {
+        Ok(Membership::Member { role }) => r.ok(format!(
+            "bot is a channel member (role: {})",
+            role.as_deref().unwrap_or("none")
+        )),
+        Ok(Membership::NotMember) => r.warn(
+            "bot is not a channel member yet; the daemon self-adds with role=bot on start \
+             (private channels need an admin to add it)",
+        ),
+        Ok(Membership::Unknown) => {
+            r.warn("relay returned no member list for the channel (old relay or wrong channel_id?)")
+        }
+        Err(e) => r.warn(format!("membership check failed: {e:#}")),
+    }
+    client.close().await;
+    Ok(())
+}

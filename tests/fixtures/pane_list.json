@@ -1,0 +1,274 @@
+{
+  "id": "cli:pane:list",
+  "result": {
+    "panes": [
+      {
+        "agent": "claude",
+        "agent_session": {
+          "agent": "claude",
+          "kind": "id",
+          "source": "herdr:claude",
+          "value": "00000000-0000-0000-0000-000000000001"
+        },
+        "agent_status": "working",
+        "cwd": "/home/user/src/project-a",
+        "focused": true,
+        "foreground_cwd": "/home/user/src/project-a",
+        "pane_id": "wC:p1",
+        "revision": 1,
+        "scroll": {
+          "max_offset_from_bottom": 0,
+          "offset_from_bottom": 0,
+          "viewport_rows": 58
+        },
+        "tab_id": "wC:t1",
+        "terminal_id": "term_00000000000000",
+        "terminal_title": "✳ Refactor parser",
+        "terminal_title_stripped": "Refactor parser",
+        "workspace_id": "wC"
+      },
+      {
+        "agent_status": "unknown",
+        "cwd": "/home/user/src/project-a",
+        "focused": false,
+        "foreground_cwd": "/home/user/src/project-a",
+        "pane_id": "wC:p2",
+        "revision": 0,
+        "scroll": {
+          "max_offset_from_bottom": 0,
+          "offset_from_bottom": 0,
+          "viewport_rows": 58
+        },
+        "tab_id": "wC:t2",
+        "terminal_id": "term_00000000000001",
+        "workspace_id": "wC"
+      },
+      {
+        "agent": "claude",
+        "agent_session": {
+          "agent": "claude",
+          "kind": "id",
+          "source": "herdr:claude",
+          "value": "00000000-0000-0000-0000-000000000003"
+        },
+        "agent_status": "blocked",
+        "cwd": "/home/user/src/project-b",
+        "focused": false,
+        "foreground_cwd": "/home/user/src/project-b",
+        "label": "pane-2",
+        "pane_id": "wB:p1",
+        "revision": 1,
+        "scroll": {
+          "max_offset_from_bottom": 0,
+          "offset_from_bottom": 0,
+          "viewport_rows": 58
+        },
+        "tab_id": "wB:t1",
+        "terminal_id": "term_00000000000002",
+        "terminal_title": "✳ Write tests",
+        "terminal_title_stripped": "Write tests",
+        "workspace_id": "wB"
+      },
+      {
+        "agent": "claude",
+        "agent_session": {
+          "agent": "claude",
+          "kind": "id",
+          "source": "herdr:claude",
+          "value": "00000000-0000-0000-0000-000000000004"
+        },
+        "agent_status": "idle",
+        "cwd": "/home/user/src/project-c",
+        "focused": false,
+        "foreground_cwd": "/home/user/src/project-c",
+        "label": "pane-3",
+        "pane_id": "wD:p1",
+        "revision": 1,
+        "scroll": {
+          "max_offset_from_bottom": 0,
+          "offset_from_bottom": 0,
+          "viewport_rows": 58
+        },
+        "tab_id": "wD:t1",
+        "terminal_id": "term_00000000000003",
+        "terminal_title": "✳ Review PR",
+        "terminal_title_stripped": "Review PR",
+        "workspace_id": "wD"
+      },
+      {
+        "agent": "claude",
+        "agent_session": {
+          "agent": "claude",
+          "kind": "id",
+          "source": "herdr:claude",
+          "value": "00000000-0000-0000-0000-000000000005"
+        },
+        "agent_status": "idle",
+        "cwd": "/home/user/src/project-c",
+        "focused": false,
+        "foreground_cwd": "/home/user/src/project-c",
+        "pane_id": "wD:p2",
+        "revision": 1,
+        "scroll": {
+          "max_offset_from_bottom": 0,
+          "offset_from_bottom": 0,
+          "viewport_rows": 56
+        },
+        "tab_id": "wD:t2",
+        "terminal_id": "term_00000000000004",
+        "terminal_title": "✳ Update docs",
+        "terminal_title_stripped": "Update docs",
+        "workspace_id": "wD"
+      },
+      {
+        "agent_status": "unknown",
+        "cwd": "/home/user/src/project-c",
+        "focused": false,
+        "foreground_cwd": "/home/user/src/project-c",
+        "pane_id": "wD:p4",
+        "revision": 0,
+        "scroll": {
+          "max_offset_from_bottom": 144,
+          "offset_from_bottom": 0,
+          "viewport_rows": 56
+        },
+        "tab_id": "wD:t2",
+        "terminal_id": "term_00000000000005",
+        "workspace_id": "wD"
+      },
+      {
+        "agent_status": "unknown",
+        "cwd": "/home/user/src/project-c",
+        "focused": false,
+        "foreground_cwd": "/home/user/src/project-c",
+        "pane_id": "wD:p3",
+        "revision": 0,
+        "scroll": {
+          "max_offset_from_bottom": 0,
+          "offset_from_bottom": 0,
+          "viewport_rows": 58
+        },
+        "tab_id": "wD:t3",
+        "terminal_id": "term_00000000000006",
+        "workspace_id": "wD"
+      },
+      {
+        "agent": "claude",
+        "agent_session": {
+          "agent": "claude",
+          "kind": "id",
+          "source": "herdr:claude",
+          "value": "00000000-0000-0000-0000-000000000008"
+        },
+        "agent_status": "idle",
+        "cwd": "/home/user/src/project-d",
+        "focused": false,
+        "foreground_cwd": "/home/user/src/project-d",
+        "pane_id": "wE:p1",
+        "revision": 1,
+        "scroll": {
+          "max_offset_from_bottom": 0,
+          "offset_from_bottom": 0,
+          "viewport_rows": 58
+        },
+        "tab_id": "wE:t1",
+        "terminal_id": "term_00000000000007",
+        "terminal_title": "✳ Fix CI",
+        "terminal_title_stripped": "Fix CI",
+        "workspace_id": "wE"
+      },
+      {
+        "agent_status": "unknown",
+        "cwd": "/home/user/src/project-d",
+        "focused": false,
+        "foreground_cwd": "/home/user/src/project-d",
+        "pane_id": "wE:p3",
+        "revision": 0,
+        "scroll": {
+          "max_offset_from_bottom": 145,
+          "offset_from_bottom": 0,
+          "viewport_rows": 58
+        },
+        "tab_id": "wE:t3",
+        "terminal_id": "term_00000000000008",
+        "workspace_id": "wE"
+      },
+      {
+        "agent": "claude",
+        "agent_session": {
+          "agent": "claude",
+          "kind": "id",
+          "source": "herdr:claude",
+          "value": "00000000-0000-0000-0000-00000000000a"
+        },
+        "agent_status": "done",
+        "cwd": "/home/user/src/project-e",
+        "focused": false,
+        "foreground_cwd": "/home/user/src/project-e",
+        "pane_id": "wF:p1",
+        "revision": 2,
+        "scroll": {
+          "max_offset_from_bottom": 0,
+          "offset_from_bottom": 0,
+          "viewport_rows": 58
+        },
+        "tab_id": "wF:t1",
+        "terminal_id": "term_00000000000009",
+        "terminal_title": "✳ Plan release",
+        "terminal_title_stripped": "Plan release",
+        "workspace_id": "wF"
+      },
+      {
+        "agent": "claude",
+        "agent_session": {
+          "agent": "claude",
+          "kind": "id",
+          "source": "herdr:claude",
+          "value": "00000000-0000-0000-0000-00000000000b"
+        },
+        "agent_status": "working",
+        "cwd": "/home/user/src/project-f",
+        "focused": false,
+        "foreground_cwd": "/home/user/src/project-f",
+        "pane_id": "wG:p1",
+        "revision": 2,
+        "scroll": {
+          "max_offset_from_bottom": 0,
+          "offset_from_bottom": 0,
+          "viewport_rows": 58
+        },
+        "tab_id": "wG:t1",
+        "terminal_id": "term_0000000000000a",
+        "terminal_title": "✳ Triage issues",
+        "terminal_title_stripped": "Triage issues",
+        "workspace_id": "wG"
+      },
+      {
+        "agent": "claude",
+        "agent_session": {
+          "agent": "claude",
+          "kind": "id",
+          "source": "herdr:claude",
+          "value": "00000000-0000-0000-0000-00000000000c"
+        },
+        "agent_status": "done",
+        "cwd": "/home/user/src/project-g",
+        "focused": false,
+        "foreground_cwd": "/home/user/src/project-g",
+        "pane_id": "wH:p1",
+        "revision": 2,
+        "scroll": {
+          "max_offset_from_bottom": 0,
+          "offset_from_bottom": 0,
+          "viewport_rows": 58
+        },
+        "tab_id": "wH:t1",
+        "terminal_id": "term_0000000000000b",
+        "terminal_title": "✳ Bump deps",
+        "terminal_title_stripped": "Bump deps",
+        "workspace_id": "wH"
+      }
+    ],
+    "type": "pane_list"
+  }
+}

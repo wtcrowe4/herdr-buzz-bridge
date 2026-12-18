@@ -1,0 +1,30 @@
+# herdr-buzz config. Copy to $XDG_CONFIG_HOME/herdr-buzz/config.toml
+# (usually ~/.config/herdr-buzz/config.toml) and fill in real values there.
+# Never commit the real file.
+
+# Label for this herdr host; shown in every message. One daemon per host.
+machine = "desktop"
+
+[herdr]
+# "socket" (default, herdr JSON API) or "cli" (shells out to `herdr`).
+source = "socket"
+# socket = "~/.config/herdr/herdr.sock"   # default: $HERDR_SOCKET_PATH, then this
+# bin = "herdr"                           # for source = "cli"
+poll_interval_secs = 3
+# Only report these workspace labels. Empty = all workspaces.
+workspaces = []
+
+[buzz]
+relay_url = "wss://relay.example.com"
+# Channel UUID (Buzz desktop: channel settings, or `buzz channels list`).
+channel_id = "00000000-0000-0000-0000-000000000000"
+# Bot secret key (nsec or hex). Must be chmod 600. `herdr-buzz init` creates one.
+key_file = "~/.config/herdr-buzz/bot.nsec"
+display_name = "Herdr Bot"
+
+[throttle]
+# Identical (pane, event) repeats inside this window are dropped.
+cooldown_secs = 60
+# At most max_messages channel messages per window_secs.
+max_messages = 6
+window_secs = 60

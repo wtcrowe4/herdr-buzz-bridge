@@ -1,0 +1,272 @@
+//! TOML config, validation, XDG paths, bot key loading.
+//!
+//! Real values (relay URL, channel id, key) live only in the user's config dir,
+//! never in the repo. See `config.example.toml`.
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use anyhow::{bail, Context, Result};
+use serde::Deserialize;
+use uuid::Uuid;
+
+use crate::core::throttle::ThrottleConfig;
+
+pub const APP_DIR: &str = "herdr-buzz";
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    /// Label for this herdr host, shown in every message (e.g. "desktop").
+    pub machine: String,
+    #[serde(default)]
+    pub herdr: HerdrConfig,
+    pub buzz: BuzzConfig,
+    #[serde(default)]
+    pub throttle: ThrottleSection,
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum SourceKind {
+    #[default]
+    Socket,
+    Cli,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct HerdrConfig {
+    pub source: SourceKind,
+    /// Socket path. Default: `$HERDR_SOCKET_PATH`, else `~/.config/herdr/herdr.sock`.
+    pub socket: Option<PathBuf>,
+    /// herdr binary for `source = "cli"`.
+    pub bin: String,
+    pub poll_interval_secs: u64,
+    /// Only report these workspace labels. Empty = all.
+    pub workspaces: Vec<String>,
+}
+
+impl Default for HerdrConfig {
+    fn default() -> Self {
+        Self {
+            source: SourceKind::Socket,
+            socket: None,
+            bin: "herdr".into(),
+            poll_interval_secs: 3,
+            workspaces: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BuzzConfig {
+    /// `ws://` or `wss://` relay URL.
+    pub relay_url: String,
+    /// Channel UUID to post into.
+    pub channel_id: String,
+    /// File holding the bot's nsec (or hex secret). Must be mode 0600.
+    pub key_file: PathBuf,
+    #[serde(default = "default_display_name")]
+    pub display_name: String,
+}
+
+fn default_display_name() -> String {
+    "Herdr Bot".into()
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct ThrottleSection {
+    pub cooldown_secs: u64,
+    pub max_messages: usize,
+    pub window_secs: u64,
+}
+
+impl Default for ThrottleSection {
+    fn default() -> Self {
+        let d = ThrottleConfig::default();
+        Self {
+            cooldown_secs: d.cooldown.as_secs(),
+            max_messages: d.max_messages,
+            window_secs: d.window.as_secs(),
+        }
+    }
+}
+
+impl ThrottleSection {
+    pub fn to_config(&self) -> ThrottleConfig {
+        ThrottleConfig {
+            cooldown: Duration::from_secs(self.cooldown_secs),
+            max_messages: self.max_messages,
+            window: Duration::from_secs(self.window_secs),
+        }
+    }
+}
+
+/// `$XDG_CONFIG_HOME` or `~/.config`.
+pub fn xdg_config_home() -> Result<PathBuf> {
+    if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME").filter(|d| !d.is_empty()) {
+        return Ok(PathBuf::from(dir));
+    }
+    let home = std::env::var_os("HOME").context("HOME is not set")?;
+    Ok(PathBuf::from(home).join(".config"))
+}
+
+pub fn config_dir() -> Result<PathBuf> {
+    Ok(xdg_config_home()?.join(APP_DIR))
+}
+
+pub fn default_config_path() -> Result<PathBuf> {
+    Ok(config_dir()?.join("config.toml"))
+}
+
+/// Expand a leading `~/`.
+pub fn expand_tilde(p: &Path) -> PathBuf {
+    match p.strip_prefix("~") {
+        Ok(rest) => match std::env::var_os("HOME") {
+            Some(home) => PathBuf::from(home).join(rest),
+            None => p.to_path_buf(),
+        },
+        Err(_) => p.to_path_buf(),
+    }
+}
+
+impl Config {
+    pub fn load(path: &Path) -> Result<Self> {
+        let text = std::fs::read_to_string(path)
+            .with_context(|| format!("reading config {}", path.display()))?;
+        Self::parse(&text).with_context(|| format!("invalid config {}", path.display()))
+    }
+
+    pub fn parse(text: &str) -> Result<Self> {
+        let mut cfg: Config = toml::from_str(text)?;
+        cfg.buzz.key_file = expand_tilde(&cfg.buzz.key_file);
+        cfg.herdr.socket = cfg.herdr.socket.as_deref().map(expand_tilde);
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    fn validate(&self) -> Result<()> {
+        if self.machine.trim().is_empty() {
+            bail!("`machine` must not be empty");
+        }
+        let url = self.buzz.relay_url.as_str();
+        if !(url.starts_with("ws://") || url.starts_with("wss://")) {
+            bail!("buzz.relay_url must start with ws:// or wss://");
+        }
+        self.channel_uuid()?;
+        if self.herdr.poll_interval_secs == 0 {
+            bail!("herdr.poll_interval_secs must be at least 1");
+        }
+        if self.throttle.max_messages == 0 || self.throttle.window_secs == 0 {
+            bail!("throttle.max_messages and throttle.window_secs must be at least 1");
+        }
+        Ok(())
+    }
+
+    pub fn channel_uuid(&self) -> Result<Uuid> {
+        Uuid::parse_str(&self.buzz.channel_id).context("buzz.channel_id must be a UUID")
+    }
+
+    pub fn socket_path(&self) -> Result<PathBuf> {
+        if let Some(p) = &self.herdr.socket {
+            return Ok(p.clone());
+        }
+        if let Some(p) = std::env::var_os("HERDR_SOCKET_PATH").filter(|p| !p.is_empty()) {
+            return Ok(PathBuf::from(p));
+        }
+        Ok(xdg_config_home()?.join("herdr").join("herdr.sock"))
+    }
+}
+
+/// Fail if the key file is readable by group/other.
+pub fn check_key_permissions(path: &Path) -> Result<()> {
+    let meta =
+        std::fs::metadata(path).with_context(|| format!("key file {} missing", path.display()))?;
+    let mode = meta.permissions().mode() & 0o777;
+    if mode & 0o077 != 0 {
+        bail!(
+            "key file {} has mode {mode:o}; run `chmod 600 {}`",
+            path.display(),
+            path.display()
+        );
+    }
+    Ok(())
+}
+
+/// Load the bot keypair, refusing world/group-readable key files.
+pub fn load_keys(path: &Path) -> Result<nostr::Keys> {
+    check_key_permissions(path)?;
+    let secret = std::fs::read_to_string(path)
+        .with_context(|| format!("reading key file {}", path.display()))?;
+    nostr::Keys::parse(secret.trim()).context("key file must contain an nsec or hex secret key")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MIN: &str = r#"
+machine = "box"
+[buzz]
+relay_url = "wss://relay.example.com"
+channel_id = "00000000-0000-0000-0000-000000000001"
+key_file = "/tmp/does-not-matter.nsec"
+"#;
+
+    #[test]
+    fn minimal_config_gets_defaults() {
+        let c = Config::parse(MIN).unwrap();
+        assert_eq!(c.machine, "box");
+        assert_eq!(c.herdr.source, SourceKind::Socket);
+        assert_eq!(c.herdr.poll_interval_secs, 3);
+        assert_eq!(c.buzz.display_name, "Herdr Bot");
+        assert_eq!(c.throttle.max_messages, 6);
+    }
+
+    #[test]
+    fn example_config_parses() {
+        let text =
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/config.example.toml"))
+                .unwrap();
+        Config::parse(&text).unwrap();
+    }
+
+    #[test]
+    fn rejects_bad_values() {
+        assert!(Config::parse(&MIN.replace("wss://", "https://")).is_err());
+        assert!(
+            Config::parse(&MIN.replace("00000000-0000-0000-0000-000000000001", "general")).is_err()
+        );
+        assert!(Config::parse(&MIN.replace("\"box\"", "\"  \"")).is_err());
+        assert!(Config::parse(&format!("{MIN}\n[throttle]\nmax_messages = 0\n")).is_err());
+        assert!(Config::parse(&format!("{MIN}\nsurprise = 1\n")).is_err());
+    }
+
+    #[test]
+    fn tilde_expands() {
+        let home = std::env::var("HOME").unwrap();
+        assert_eq!(
+            expand_tilde(Path::new("~/x/y")),
+            PathBuf::from(format!("{home}/x/y"))
+        );
+        assert_eq!(expand_tilde(Path::new("/abs")), PathBuf::from("/abs"));
+    }
+
+    #[test]
+    fn key_permissions_are_enforced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bot.nsec");
+        let keys = nostr::Keys::generate();
+        std::fs::write(&path, keys.secret_key().to_secret_hex()).unwrap();
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(load_keys(&path).is_err());
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(load_keys(&path).unwrap().public_key(), keys.public_key());
+    }
+}

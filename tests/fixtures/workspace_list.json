@@ -1,0 +1,78 @@
+{
+  "id": "cli:workspace:list",
+  "result": {
+    "type": "workspace_list",
+    "workspaces": [
+      {
+        "active_tab_id": "wC:t1",
+        "agent_status": "working",
+        "focused": true,
+        "label": "project-a",
+        "number": 1,
+        "pane_count": 2,
+        "tab_count": 2,
+        "workspace_id": "wC"
+      },
+      {
+        "active_tab_id": "wB:t1",
+        "agent_status": "idle",
+        "focused": false,
+        "label": "project-b",
+        "number": 2,
+        "pane_count": 1,
+        "tab_count": 1,
+        "workspace_id": "wB"
+      },
+      {
+        "active_tab_id": "wD:t2",
+        "agent_status": "idle",
+        "focused": false,
+        "label": "project-c",
+        "number": 3,
+        "pane_count": 4,
+        "tab_count": 3,
+        "workspace_id": "wD"
+      },
+      {
+        "active_tab_id": "wE:t1",
+        "agent_status": "idle",
+        "focused": false,
+        "label": "project-d",
+        "number": 4,
+        "pane_count": 2,
+        "tab_count": 2,
+        "workspace_id": "wE"
+      },
+      {
+        "active_tab_id": "wF:t1",
+        "agent_status": "done",
+        "focused": false,
+        "label": "project-e",
+        "number": 5,
+        "pane_count": 1,
+        "tab_count": 1,
+        "workspace_id": "wF"
+      },
+      {
+        "active_tab_id": "wG:t1",
+        "agent_status": "working",
+        "focused": false,
+        "label": "project-f",
+        "number": 6,
+        "pane_count": 1,
+        "tab_count": 1,
+        "workspace_id": "wG"
+      },
+      {
+        "active_tab_id": "wH:t1",
+        "agent_status": "done",
+        "focused": false,
+        "label": "project-g",
+        "number": 7,
+        "pane_count": 1,
+        "tab_count": 1,
+        "workspace_id": "wH"
+      }
+    ]
+  }
+}
