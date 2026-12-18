@@ -31,3 +31,12 @@ cooldown_secs = 60
 # At most max_messages channel messages per window_secs.
 max_messages = 6
 window_secs = 60
+
+[board]
+# Keep a live table of this host's agents in its own section of the channel
+# canvas. Other hosts' sections and human edits are left alone.
+enabled = true
+# Fewest seconds between canvas revisions when the board changes (min 5).
+min_interval_secs = 15
+# Rewrite at least this often so the "updated" stamp stays truthful.
+refresh_secs = 600

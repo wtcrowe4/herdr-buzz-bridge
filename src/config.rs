@@ -25,6 +25,8 @@ pub struct Config {
     pub buzz: BuzzConfig,
     #[serde(default)]
     pub throttle: ThrottleSection,
+    #[serde(default)]
+    pub board: BoardSection,
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
@@ -110,6 +112,40 @@ impl ThrottleSection {
     }
 }
 
+/// Live board on the channel canvas (v0.2).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct BoardSection {
+    /// Keep this host's section of the channel canvas up to date.
+    pub enabled: bool,
+    /// Fewest seconds between two canvas revisions when the board changes.
+    pub min_interval_secs: u64,
+    /// Rewrite at least this often even when nothing changed (freshness stamp).
+    pub refresh_secs: u64,
+}
+
+impl Default for BoardSection {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            min_interval_secs: 15,
+            refresh_secs: 600,
+        }
+    }
+}
+
+impl BoardSection {
+    /// Floor on `min_interval_secs`: every write is a stored canvas revision.
+    pub const MIN_INTERVAL_FLOOR: u64 = 5;
+
+    pub fn schedule(&self) -> crate::core::canvas::BoardSchedule {
+        crate::core::canvas::BoardSchedule::new(
+            Duration::from_secs(self.min_interval_secs),
+            Duration::from_secs(self.refresh_secs),
+        )
+    }
+}
+
 /// `$XDG_CONFIG_HOME` or `~/.config`.
 pub fn xdg_config_home() -> Result<PathBuf> {
     if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME").filter(|d| !d.is_empty()) {
@@ -167,6 +203,15 @@ impl Config {
         }
         if self.throttle.max_messages == 0 || self.throttle.window_secs == 0 {
             bail!("throttle.max_messages and throttle.window_secs must be at least 1");
+        }
+        if self.board.min_interval_secs < BoardSection::MIN_INTERVAL_FLOOR {
+            bail!(
+                "board.min_interval_secs must be at least {}",
+                BoardSection::MIN_INTERVAL_FLOOR
+            );
+        }
+        if self.board.refresh_secs < self.board.min_interval_secs {
+            bail!("board.refresh_secs must be at least board.min_interval_secs");
         }
         Ok(())
     }
@@ -230,6 +275,9 @@ key_file = "/tmp/does-not-matter.nsec"
         assert_eq!(c.buzz.display_name, "Herdr Bot");
         assert!(!c.buzz.include_titles);
         assert_eq!(c.throttle.max_messages, 6);
+        assert!(c.board.enabled);
+        assert_eq!(c.board.min_interval_secs, 15);
+        assert_eq!(c.board.refresh_secs, 600);
     }
 
     #[test]
@@ -249,6 +297,17 @@ key_file = "/tmp/does-not-matter.nsec"
         assert!(Config::parse(&MIN.replace("\"box\"", "\"  \"")).is_err());
         assert!(Config::parse(&format!("{MIN}\n[throttle]\nmax_messages = 0\n")).is_err());
         assert!(Config::parse(&format!("{MIN}\nsurprise = 1\n")).is_err());
+        assert!(Config::parse(&format!("{MIN}\n[board]\nmin_interval_secs = 1\n")).is_err());
+        assert!(Config::parse(&format!(
+            "{MIN}\n[board]\nmin_interval_secs = 60\nrefresh_secs = 30\n"
+        ))
+        .is_err());
+        assert!(
+            !Config::parse(&format!("{MIN}\n[board]\nenabled = false\n"))
+                .unwrap()
+                .board
+                .enabled
+        );
     }
 
     #[test]
