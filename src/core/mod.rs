@@ -4,5 +4,6 @@ pub mod board;
 pub mod bridge;
 pub mod canvas;
 pub mod diff;
+pub mod hooks;
 pub mod model;
 pub mod throttle;

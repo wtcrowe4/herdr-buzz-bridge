@@ -86,6 +86,22 @@ pub async fn run(config_path: &Path, offline: bool) -> Result<()> {
         r.ok("live board off (board.enabled = false)");
     }
 
+    match crate::spool::hooks_dir() {
+        Ok(dir) => {
+            let notes = crate::spool::read_notes(&dir).len();
+            let state = if cfg.buzz.include_hook_text {
+                "on"
+            } else {
+                "off (buzz.include_hook_text = false)"
+            };
+            r.ok(format!(
+                "hook notes {state}; {notes} pane note(s) in {}",
+                dir.display()
+            ));
+        }
+        Err(e) => r.warn(format!("hook spool: {e:#}")),
+    }
+
     if offline {
         println!("  skip  relay checks (--offline)");
     } else if let Some(keys) = keys {

@@ -77,6 +77,12 @@ pub struct BuzzConfig {
     /// default because titles can leak task names into the channel.
     #[serde(default)]
     pub include_titles: bool,
+    /// Attach Claude Code hook notes (`herdr-buzz hook`): the permission
+    /// prompt text for blocked agents, the last message for finished ones.
+    /// Off by default: it is free text from the agent and can contain
+    /// anything (code, paths, customer names).
+    #[serde(default)]
+    pub include_hook_text: bool,
 }
 
 fn default_display_name() -> String {
@@ -274,6 +280,7 @@ key_file = "/tmp/does-not-matter.nsec"
         assert_eq!(c.herdr.poll_interval_secs, 3);
         assert_eq!(c.buzz.display_name, "Herdr Bot");
         assert!(!c.buzz.include_titles);
+        assert!(!c.buzz.include_hook_text);
         assert_eq!(c.throttle.max_messages, 6);
         assert!(c.board.enabled);
         assert_eq!(c.board.min_interval_secs, 15);
