@@ -37,6 +37,11 @@ All notable changes to this project are documented here. Format follows
   `role=bot`; `buzz-sdk` pinned to `block/buzz@af7430b2`.
 - CI (fmt, clippy `-D warnings`, tests, gitleaks), lefthook hooks, systemd user unit.
 
+### Changed
+- systemd unit: starts after `herdr.service` and waits up to 60s for the herdr
+  socket before launching; `TimeoutStopSec=15` so the "stopped" board marker
+  gets written on stop.
+
 ### Fixed (found in live testing)
 - `wss://` relays panicked on connect: no rustls crypto provider was selected.
   aws-lc-rs is now installed at startup.
