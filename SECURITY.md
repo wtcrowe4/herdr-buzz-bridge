@@ -13,7 +13,7 @@
 
 ## What the bot can see and send
 
-The bot is **outbound only** (through v0.3). It reads herdr's pane list and
+Unless inbound commands are on (below), the bot is **outbound only**. It reads herdr's pane list and
 posts short status lines to one channel, plus a board table in its own section
 of that channel's canvas: machine label, workspace/pane labels, agent name and
 status. It does not read pane output, working directories, or anything else.
@@ -33,17 +33,30 @@ you set `buzz.include_titles = true`. Only enable it for a channel whose members
 may see those task names. Workspace and pane labels are always posted; keep them
 neutral, or restrict reporting with `herdr.workspaces`.
 
-## Inbound commands (planned, v0.4)
+## Inbound commands (v0.4, off by default)
 
-A later version may accept @mention commands that act on panes. Agents often run
-with relaxed or bypassed permission prompts, so anyone who can drive a pane can
-effectively run code on the host. Inbound will therefore be:
+Inbound @mention commands send prompt text to agents. Agents often run with
+relaxed or bypassed permission prompts, so anyone who can drive a pane can
+effectively run code on the host. Inbound is therefore:
 
-- off by default, enabled only with `--enable-inbound`;
-- restricted to an explicit owner-pubkey allowlist;
-- restricted to an explicit pane/workspace allowlist.
+- off unless `[inbound] enabled = true` **and** the daemon runs with
+  `--enable-inbound`;
+- restricted to an explicit owner-pubkey allowlist (`inbound.owners`); event
+  signatures are verified locally; strangers get no reply;
+- restricted to an explicit pane allowlist (`inbound.panes`);
+- prompt text only, passed to `herdr agent prompt` as an argv with no shell; no
+  key sequences, no Ctrl-C, no answering permission prompts (a blocked agent is
+  refused); control characters and a leading `-` are refused; length capped;
+- guarded against replay (start time, max age, future timestamps, event-id
+  de-duplication) and flooding (per-owner rate limit);
+- audited: `$XDG_STATE_HOME/herdr-buzz/inbound.log` (0600) records every command
+  that names the bot, without the prompt text.
 
-Do not enable it on a channel whose membership you do not fully control.
+The owner allowlist is the real boundary: anyone holding an owner's key can
+prompt allowlisted agents. Keep the pane allowlist to agents you would let that
+key drive, and do not enable inbound on a channel or key you do not fully
+control. Prompt text is visible to every channel member and stays in the
+relay's history.
 
 ## Reporting
 

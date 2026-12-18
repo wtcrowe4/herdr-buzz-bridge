@@ -54,6 +54,12 @@ herdr says *that* an agent is blocked; Claude Code hooks say *why*.
 
 ## v0.4 — inbound @mention → `herdr agent prompt`
 
+Status: built. Changes from the sketch below: `@Herdr Bot status|board|help` without a machine
+is answered by every host; targets resolve by pane id, `workspace/label` or bare label, and the
+allowlist also takes `workspace/*`; prompt text with control characters or a leading `-` is
+refused (herdr's CLI has no `--` separator); strangers and stale events are logged but get no
+reply; the daemon only self-adds to the channel when the member list does not already list it.
+
 Remote control of agents that have shell access. Off unless explicitly enabled.
 
 - Enabled only by `[inbound] enabled = true` **and** `daemon --enable-inbound`.

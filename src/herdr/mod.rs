@@ -2,6 +2,7 @@
 
 pub mod cli;
 pub mod parse;
+pub mod prompt;
 pub mod socket;
 
 use std::future::Future;

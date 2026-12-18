@@ -15,13 +15,14 @@ It is not a fork of Buzz.
 
 ## Status
 
-v0.3 — transitions, live board, optional Claude Code hook notes. See [Roadmap](#roadmap).
+v0.4 — transitions, live board, optional Claude Code hook notes, optional inbound commands
+(off by default). See [Roadmap](#roadmap).
 
 | Command | What it does |
 |---|---|
 | `herdr-buzz init` | Creates `~/.config/herdr-buzz/` (0700), a config file and a bot key (both 0600). Never overwrites. Prints the bot pubkey. |
 | `herdr-buzz doctor [--offline]` | Checks config, key permissions, herdr reachability, relay auth (= bot is on the relay roster) and channel membership. |
-| `herdr-buzz daemon [--dry-run]` | Polls herdr, posts `-> blocked` and `working -> done/idle` transitions, and keeps this host's section of the channel canvas current. `--dry-run` prints instead of posting. |
+| `herdr-buzz daemon [--dry-run] [--enable-inbound]` | Polls herdr, posts `-> blocked` and `working -> done/idle` transitions, and keeps this host's section of the channel canvas current. `--dry-run` prints instead of posting. `--enable-inbound` (plus `[inbound] enabled = true`) obeys owner @mentions; see [Inbound commands](#inbound-commands-optional-off-by-default). |
 | `herdr-buzz board` | Prints a markdown table of all agent panes (local only). |
 | `herdr-buzz hook` | Claude Code hook handler (Notification, Stop). Records a local note per pane; see [Claude Code hooks](#claude-code-hooks-optional). |
 
@@ -91,6 +92,41 @@ hooks you already have; `herdr-buzz` must be on Claude Code's `PATH`):
 `async` keeps the hook off Claude's critical path. Restart Claude Code sessions to pick it
 up, then `herdr-buzz doctor` shows how many pane notes exist.
 
+## Inbound commands (optional, off by default)
+
+Owners can @mention the bot in the channel to prompt an agent:
+
+```text
+@Herdr Bot <machine> <pane> <text>        send <text> to one agent (then Enter)
+@Herdr Bot <machine> status|board|help    read-only, this host
+@Herdr Bot status                         read-only, every host answers
+```
+
+`<pane>` is a pane id (`w1:p2`), `workspace/label` as shown on the board, or a bare pane label.
+The bot answers in a thread: sent, refused (and why), or what herdr said.
+
+This is remote control of agents that have shell access, so every layer defaults to "no":
+
+- **Two switches.** `[inbound] enabled = true` in the config **and** `daemon --enable-inbound`.
+  Either alone logs why inbound is off.
+- **Owners only.** `inbound.owners` lists the pubkeys (npub or hex) it obeys. Everyone else is
+  ignored and gets no reply. Signatures are verified locally, not only by the relay.
+- **Allowlisted panes only.** `inbound.panes` takes `workspace/label`, a pane id,
+  `workspace/*`, or `*` (every pane). Unknown, ambiguous, non-agent and non-allowlisted targets are refused.
+- **Prompt text only.** It runs `herdr agent prompt <pane-id> <text>` as an argv (no shell). There
+  are no key sequences, no Ctrl-C, no answering permission prompts: a blocked agent is refused
+  and must be answered at the machine. Text with control characters, or starting with `-`, is
+  refused; `max_prompt_chars` (default 2000) caps the length.
+- **Replay and abuse guards.** Commands sent before the daemon started, older than
+  `max_age_secs` (default 300) or dated in the future are ignored; repeats are dropped by event
+  id; each owner gets `rate_max` commands per `rate_window_secs` (default 5 per 60 s).
+- **Audit log.** Every command that names the bot (obeyed or not) is appended to
+  `$XDG_STATE_HOME/herdr-buzz/inbound.log` (0600): event id, author npub, target, decision,
+  reason and prompt length, never the prompt text.
+
+Under systemd, `herdr` is often not on the unit's `PATH`: set `[herdr] bin` to an absolute path.
+`doctor` warns about this, an empty pane allowlist, and rules that match no pane.
+
 ## How it works
 
 - **herdr is the source of truth.** Every `poll_interval_secs` the daemon asks herdr's JSON socket
@@ -115,17 +151,17 @@ up, then `herdr-buzz doctor` shows how many pane notes exist.
 ## Security
 
 See [SECURITY.md](SECURITY.md). In short: the bot key never leaves your config dir and must be
-mode 0600, the repo is scanned with gitleaks, v0.1 is outbound-only, and terminal titles
-(which can leak task names) are only posted with `include_titles = true`.
+mode 0600, the repo is scanned with gitleaks, inbound commands are off unless both switches are
+on, and terminal titles (which can leak task names) are only posted with `include_titles = true`.
 
 ## Roadmap
 
 - **v0.1** — scaffold, CI, gitleaks; `doctor`; `daemon` posts transitions.
 - **v0.2** — live board on the channel canvas.
 - **v0.3** — `hook` subcommand for Claude Code Notification/Stop hooks (blocked reason, last
-  message) as optional enrichment. ← you are here (interactive `init` wizard moved later)
+  message) as optional enrichment. (interactive `init` wizard moved later)
 - **v0.4** — inbound @mention commands, off by default (`--enable-inbound`, owner allowlist,
-  pane allowlist).
+  pane allowlist). ← you are here
 - **v1.0** — release binaries.
 
 Design notes for v0.2–v0.4: [docs/PLAN.md](docs/PLAN.md).
