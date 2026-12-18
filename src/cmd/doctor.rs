@@ -81,6 +81,7 @@ pub async fn run(config_path: &Path, offline: bool) -> Result<()> {
         }
     };
 
+    check_notify(&mut r, &cfg, panes.as_deref());
     check_inbound(&mut r, &cfg, panes.as_deref());
 
     if cfg.board.enabled {
@@ -164,6 +165,28 @@ async fn relay_checks(cfg: &Config, keys: nostr::Keys, r: &mut Report) -> Result
     }
     client.close().await;
     Ok(())
+}
+
+/// Which transitions become chat messages, and how many panes that covers now.
+fn check_notify(r: &mut Report, cfg: &Config, panes: Option<&[crate::core::model::PaneSnapshot]>) {
+    let count = |rules: &[String]| {
+        panes
+            .map(|ps| {
+                let n = ps
+                    .iter()
+                    .filter(|p| p.is_agent() && crate::core::model::pane_matches(rules, p))
+                    .count();
+                format!(" ({n} agent pane(s) now)")
+            })
+            .unwrap_or_default()
+    };
+    r.ok(format!(
+        "chat messages: blocked {:?}{}, finished {:?}{}",
+        cfg.notify.blocked_panes,
+        count(&cfg.notify.blocked_panes),
+        cfg.notify.finished_panes,
+        count(&cfg.notify.finished_panes),
+    ));
 }
 
 /// Inbound (v0.4): say whether it can run and what it would obey.

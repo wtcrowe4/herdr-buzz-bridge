@@ -45,6 +45,16 @@ min_interval_secs = 15
 # Rewrite at least this often so the "updated" stamp stays truthful.
 refresh_secs = 600
 
+[notify]
+# Which transitions post a chat message. The board always shows every agent;
+# this only controls messages (and so notifications). Pane rules: "*",
+# "workspace/*", "workspace/label", or a pane id. [] = never.
+# "Needs you" (permission prompt, question):
+blocked_panes = ["*"]
+# working -> done/idle. On a busy host this is most of the traffic; set it to
+# [] or to the few panes whose completion you want to hear about.
+finished_panes = ["*"]
+
 [inbound]
 # v0.4: owners @mention the bot in the channel to prompt an agent:
 #   @Herdr Bot <machine> <pane> <text>      (pane: id, workspace/label, or label)
