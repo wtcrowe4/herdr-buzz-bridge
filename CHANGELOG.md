@@ -6,6 +6,12 @@ All notable changes to this project are documented here. Format follows
 ## [Unreleased]
 
 ### Added
+- `[notify]` chat filter: `blocked_panes` and `finished_panes` (pane rules:
+  `*`, `workspace/*`, `workspace/label`, pane id; `[]` = never) choose which
+  transitions post a message. Defaults keep posting everything. Filtered
+  before the throttle, so muted transitions use no rate budget. The board is
+  unaffected. `doctor` and the daemon's startup log show the rules.
+- Pane rules accept `*` (every pane), for `inbound.panes` too.
 - Inbound commands (v0.4), off by default: owners @mention the bot
   (`@Herdr Bot <machine> <pane> <text>`) to prompt an allowlisted agent via
   `herdr agent prompt` (argv, no shell), or ask `status` / `board` / `help`.
