@@ -205,7 +205,9 @@ impl RelayOutbox {
     }
 
     async fn flush(&mut self) {
-        if self.pending.is_empty() || !self.ensure_connected().await {
+        // Connect eagerly so the profile and channel membership are published
+        // at startup, not at the first transition.
+        if !self.ensure_connected().await {
             return;
         }
         while let Some(msg) = self.pending.front() {
@@ -214,6 +216,7 @@ impl RelayOutbox {
             };
             match client.post_message(msg).await {
                 Ok(()) => {
+                    eprintln!("posted: {}", msg.lines().next().unwrap_or_default());
                     self.pending.pop_front();
                 }
                 Err(e) => {
