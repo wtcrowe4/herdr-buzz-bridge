@@ -121,6 +121,7 @@ mod tests {
                 state: AgentState::Blocked,
                 title: None,
             },
+            detail: None,
         }
     }
 

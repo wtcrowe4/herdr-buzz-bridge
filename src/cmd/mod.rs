@@ -3,6 +3,7 @@
 pub mod board;
 pub mod daemon;
 pub mod doctor;
+pub mod hook;
 pub mod init;
 
 use anyhow::Result;

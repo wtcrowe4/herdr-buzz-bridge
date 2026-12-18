@@ -6,6 +6,14 @@ All notable changes to this project are documented here. Format follows
 ## [Unreleased]
 
 ### Added
+- `hook` subcommand (v0.3): Claude Code Notification/Stop hook handler. Writes
+  a per-pane note (permission prompt text, last assistant message) to
+  `$XDG_STATE_HOME/herdr-buzz/hooks/` (0700/0600). No network, no config, no
+  stdout, always exit 0. Stop falls back to the transcript tail when the
+  event has no `last_assistant_message`.
+- `buzz.include_hook_text` (default `false`): attach current-turn hook notes
+  to blocked/finished messages and to blocked rows on the board.
+- `doctor` reports hook note status.
 - Live board (v0.2): the daemon keeps its own marked section of the channel
   canvas (kind 40100) up to date. Read-splice-write with compare-and-swap
   (`expected-revision`, SDK writer-discipline timestamps), retry on conflict,

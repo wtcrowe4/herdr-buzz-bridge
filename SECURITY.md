@@ -20,6 +20,12 @@ status. It does not read pane output, working directories, or anything else.
 Canvas revisions are kept as history by the relay, so anything the board ever
 showed stays in the canvas history; the same title rule applies to it.
 
+**Hook notes are free text.** `herdr-buzz hook` stores Claude Code's
+permission-prompt text and last assistant message locally (0600 files under
+`$XDG_STATE_HOME/herdr-buzz/hooks`). They are posted only with
+`buzz.include_hook_text = true`, which is off by default; an agent's last
+message can quote code, paths, secrets it printed, or customer names.
+
 **Terminal titles can leak task names.** Agents (Claude Code and others) write
 their current task into the terminal title, which may name a project, customer,
 ticket or file. Titles are therefore dropped before anything is rendered unless
