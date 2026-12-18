@@ -4,8 +4,8 @@
 [herdr](https://herdr.dev) and posts to a Buzz channel when one needs you or finishes.
 
 ```
-`desktop` 🔴 **api/reviewer** (claude) is **blocked** — needs you · Review PR
-`desktop` ✅ **docs/w2:p1** (claude) finished (done) · Update docs
+`desktop` 🔴 **api/reviewer** (claude) is **blocked** — needs you
+`desktop` ✅ **docs/w2:p1** (claude) finished (done) · Update docs   ← with include_titles = true
 ```
 
 It is a standalone Rust binary and a first-class Buzz bot: its own keypair, NIP-42 auth,
@@ -39,6 +39,10 @@ herdr-buzz init
 
 Run one daemon per herdr host; `machine` labels which host a message came from.
 
+**Terminal titles are off by default.** Agents put their current task in the terminal title
+(e.g. a ticket, customer or project name). Set `buzz.include_titles = true` only for channels
+where that is fine to share; it applies to messages and the board alike.
+
 ## How it works
 
 - **herdr is the source of truth.** Every `poll_interval_secs` the daemon asks herdr's JSON socket
@@ -54,7 +58,8 @@ Run one daemon per herdr host; `machine` labels which host a message came from.
 ## Security
 
 See [SECURITY.md](SECURITY.md). In short: the bot key never leaves your config dir and must be
-mode 0600, the repo is scanned with gitleaks, and v0.1 is outbound-only.
+mode 0600, the repo is scanned with gitleaks, v0.1 is outbound-only, and terminal titles
+(which can leak task names) are only posted with `include_titles = true`.
 
 ## Roadmap
 

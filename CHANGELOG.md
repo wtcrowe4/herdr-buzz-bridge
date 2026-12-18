@@ -10,6 +10,8 @@ All notable changes to this project are documented here. Format follows
   `working/blocked -> done/idle` transitions to a Buzz channel; startup baseline,
   per-pane cooldown, rate limit with skipped-count, reconnect with backoff,
   `--dry-run`.
+- `buzz.include_titles` (default `false`): terminal titles, which can leak task
+  names, are redacted unless enabled.
 - `doctor`: config, key permissions, herdr reachability, relay auth and channel
   membership checks.
 - `board`: markdown table of agent panes.

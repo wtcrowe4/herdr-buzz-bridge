@@ -13,7 +13,7 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 
 pub struct CliSource {
     pub bin: String,
-    pub workspaces: Vec<String>,
+    pub scope: parse::Scope,
 }
 
 impl CliSource {
@@ -38,6 +38,6 @@ impl HerdrSource for CliSource {
     async fn snapshot(&self) -> Result<Vec<PaneSnapshot>> {
         let ws = parse::workspaces(&self.run(&["workspace", "list"]).await?)?;
         let panes = parse::panes(&self.run(&["pane", "list"]).await?, &ws)?;
-        Ok(parse::filter_workspaces(panes, &self.workspaces))
+        Ok(parse::apply_scope(panes, &self.scope))
     }
 }

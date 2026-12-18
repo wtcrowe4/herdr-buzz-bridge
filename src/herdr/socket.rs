@@ -17,15 +17,15 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 
 pub struct SocketSource {
     pub path: PathBuf,
-    pub workspaces: Vec<String>,
+    pub scope: parse::Scope,
     next_id: AtomicU64,
 }
 
 impl SocketSource {
-    pub fn new(path: PathBuf, workspaces: Vec<String>) -> Self {
+    pub fn new(path: PathBuf, scope: parse::Scope) -> Self {
         Self {
             path,
-            workspaces,
+            scope,
             next_id: AtomicU64::new(1),
         }
     }
@@ -63,6 +63,6 @@ impl HerdrSource for SocketSource {
     async fn snapshot(&self) -> Result<Vec<PaneSnapshot>> {
         let ws = parse::workspaces(&self.request("workspace.list").await?)?;
         let panes = parse::panes(&self.request("pane.list").await?, &ws)?;
-        Ok(parse::filter_workspaces(panes, &self.workspaces))
+        Ok(parse::apply_scope(panes, &self.scope))
     }
 }

@@ -8,18 +8,19 @@ pub mod init;
 use anyhow::Result;
 
 use crate::config::{Config, SourceKind};
-use crate::herdr::{cli::CliSource, socket::SocketSource, AnySource};
+use crate::herdr::{cli::CliSource, parse::Scope, socket::SocketSource, AnySource};
 
 /// Build the configured herdr source.
 pub fn herdr_source(cfg: &Config) -> Result<AnySource> {
+    let scope = Scope {
+        workspaces: cfg.herdr.workspaces.clone(),
+        include_titles: cfg.buzz.include_titles,
+    };
     Ok(match cfg.herdr.source {
-        SourceKind::Socket => AnySource::Socket(SocketSource::new(
-            cfg.socket_path()?,
-            cfg.herdr.workspaces.clone(),
-        )),
+        SourceKind::Socket => AnySource::Socket(SocketSource::new(cfg.socket_path()?, scope)),
         SourceKind::Cli => AnySource::Cli(CliSource {
             bin: cfg.herdr.bin.clone(),
-            workspaces: cfg.herdr.workspaces.clone(),
+            scope,
         }),
     })
 }

@@ -21,6 +21,9 @@ channel_id = "00000000-0000-0000-0000-000000000000"
 # Bot secret key (nsec or hex). Must be chmod 600. `herdr-buzz init` creates one.
 key_file = "~/.config/herdr-buzz/bot.nsec"
 display_name = "Herdr Bot"
+# Post each pane's terminal title. Agents put their current task there, so this
+# can leak task names (project, customer, ticket) into the channel. Off by default.
+include_titles = false
 
 [throttle]
 # Identical (pane, event) repeats inside this window are dropped.

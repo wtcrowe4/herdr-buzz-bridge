@@ -13,11 +13,16 @@
 
 ## What the bot can see and send
 
-v0.1 is **outbound only**. It reads herdr's pane list (workspace/pane labels,
-agent name, status, terminal title) and posts short status lines to one channel.
-It does not read pane output, working directories, or anything else. Terminal
-titles are posted as-is; agents put their current task there, so treat the
-channel as being as private as those titles.
+v0.1 is **outbound only**. It reads herdr's pane list and posts short status
+lines to one channel: machine label, workspace/pane labels, agent name and
+status. It does not read pane output, working directories, or anything else.
+
+**Terminal titles can leak task names.** Agents (Claude Code and others) write
+their current task into the terminal title, which may name a project, customer,
+ticket or file. Titles are therefore dropped before anything is rendered unless
+you set `buzz.include_titles = true`. Only enable it for a channel whose members
+may see those task names. Workspace and pane labels are always posted; keep them
+neutral, or restrict reporting with `herdr.workspaces`.
 
 ## Inbound commands (planned, v0.4)
 

@@ -101,8 +101,28 @@ pub fn panes(
         .collect())
 }
 
+/// What the user allowed to leave the machine.
+#[derive(Debug, Clone, Default)]
+pub struct Scope {
+    /// Only these workspace labels. Empty = all.
+    pub workspaces: Vec<String>,
+    /// Keep terminal titles (agents put task names there). Off by default.
+    pub include_titles: bool,
+}
+
+/// Apply the workspace allowlist and title redaction.
+pub fn apply_scope(panes: Vec<PaneSnapshot>, scope: &Scope) -> Vec<PaneSnapshot> {
+    let mut panes = filter_workspaces(panes, &scope.workspaces);
+    if !scope.include_titles {
+        for p in &mut panes {
+            p.title = None;
+        }
+    }
+    panes
+}
+
 /// Keep panes whose workspace label is in `allow` (empty = keep all).
-pub fn filter_workspaces(panes: Vec<PaneSnapshot>, allow: &[String]) -> Vec<PaneSnapshot> {
+fn filter_workspaces(panes: Vec<PaneSnapshot>, allow: &[String]) -> Vec<PaneSnapshot> {
     if allow.is_empty() {
         return panes;
     }
@@ -179,5 +199,24 @@ mod tests {
             .iter()
             .all(|p| p.workspace_label.as_deref() == Some("project-b")));
         assert_eq!(filter_workspaces(all.clone(), &[]).len(), all.len());
+    }
+
+    #[test]
+    fn titles_are_redacted_unless_included() {
+        let ws = workspaces(&fixture("workspace_list.json")).unwrap();
+        let all = panes(&fixture("pane_list.json"), &ws).unwrap();
+        assert!(all.iter().any(|p| p.title.is_some()));
+
+        let redacted = apply_scope(all.clone(), &Scope::default());
+        assert!(redacted.iter().all(|p| p.title.is_none()));
+
+        let kept = apply_scope(
+            all.clone(),
+            &Scope {
+                workspaces: vec![],
+                include_titles: true,
+            },
+        );
+        assert_eq!(kept, all);
     }
 }
