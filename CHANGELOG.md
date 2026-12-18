@@ -19,3 +19,10 @@ All notable changes to this project are documented here. Format follows
 - Buzz bot identity: NIP-42 auth, kind:0 profile, NIP-29 kind:9000 self-add with
   `role=bot`; `buzz-sdk` pinned to `block/buzz@af7430b2`.
 - CI (fmt, clippy `-D warnings`, tests, gitleaks), lefthook hooks, systemd user unit.
+
+### Fixed (found in live testing)
+- `wss://` relays panicked on connect: no rustls crypto provider was selected.
+  aws-lc-rs is now installed at startup.
+- Channel self-add was rejected as "missing p tag": nostr 0.44 drops a `p` tag
+  naming the signer unless `allow_self_tagging()` is set (upstream
+  `countdown-bot` has the same issue).
