@@ -1,0 +1,22 @@
+# systemd --user unit. Install:
+#   cargo install --path . --locked
+#   mkdir -p ~/.config/systemd/user
+#   cp systemd/herdr-buzz.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now herdr-buzz
+#   journalctl --user -u herdr-buzz -f
+[Unit]
+Description=Herdr Bot: post herdr agent state to Buzz
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=%h/.cargo/bin/herdr-buzz daemon
+Restart=on-failure
+RestartSec=10
+# herdr's socket lives under ~/.config/herdr; nothing else is needed.
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target
