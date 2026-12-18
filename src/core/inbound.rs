@@ -8,11 +8,12 @@
 //! @Herdr Bot <machine> <pane> <prompt text…>   send prompt text to one agent
 //! @Herdr Bot <machine> status|board|help       read-only, this host only
 //! @Herdr Bot status|board|help                 read-only, every host answers
+//! @Herdr Bot <pane> <prompt text…>              with `default_host`: this host
 //! ```
 //!
-//! `<pane>` is a pane id (`w1:p2`), `workspace/label` as on the board, or a
-//! bare pane label; it must resolve to exactly one agent pane that is on the
-//! pane allowlist.
+//! `<pane>` is a pane id (`w1:p2`), `workspace/label` as on the board, a bare
+//! pane label, or a workspace ("hub") name when that workspace has exactly
+//! one agent; it must resolve to one agent pane on the pane allowlist.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -90,8 +91,10 @@ fn first_token(s: &str) -> (&str, &str) {
     }
 }
 
-/// Parse a message addressed (or not) to the bot on `machine`.
-pub fn parse(content: &str, bot_names: &[String], machine: &str) -> Parsed {
+/// Parse a message addressed (or not) to the bot on `machine`. With
+/// `default_host`, a first word that is not this machine's name is read as
+/// the pane (single-host setups: the machine name is optional).
+pub fn parse(content: &str, bot_names: &[String], machine: &str, default_host: bool) -> Parsed {
     let Some(rest) = strip_mention(content, bot_names) else {
         return Parsed::NotAddressed;
     };
@@ -106,7 +109,17 @@ pub fn parse(content: &str, bot_names: &[String], machine: &str) -> Parsed {
                 return Parsed::Cmd(Command::Verb(v));
             }
         }
-        return Parsed::OtherMachine;
+        if !default_host {
+            return Parsed::OtherMachine;
+        }
+        let text = after.trim();
+        if text.is_empty() {
+            return Parsed::Usage("no prompt text after the pane name");
+        }
+        return Parsed::Cmd(Command::Prompt {
+            pane: target.to_string(),
+            text: text.to_string(),
+        });
     }
     let after = after.trim();
     if after.is_empty() {
@@ -131,9 +144,40 @@ pub fn pane_allowed(rules: &[String], pane: &PaneSnapshot) -> bool {
     pane_matches(rules, pane)
 }
 
-/// Find the one pane `token` names: pane id, `workspace/label`, or bare label.
+fn names(ps: &[&PaneSnapshot]) -> String {
+    ps.iter()
+        .map(|p| format!("`{}`", p.display_name()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Short names that work for `panes`: single-agent workspace labels and pane labels.
+pub fn aliases(panes: &[PaneSnapshot]) -> Vec<String> {
+    let agents: Vec<&PaneSnapshot> = panes.iter().filter(|p| p.is_agent()).collect();
+    let mut out: Vec<String> = Vec::new();
+    for p in &agents {
+        let ws = p.workspace_label.as_deref().unwrap_or(&p.workspace_id);
+        let alone = agents
+            .iter()
+            .filter(|q| q.workspace_label.as_deref().unwrap_or(&q.workspace_id) == ws)
+            .count()
+            == 1;
+        let name = match (&p.pane_label, alone) {
+            (_, true) => ws.to_string(),
+            (Some(l), false) => l.clone(),
+            (None, false) => p.display_name(),
+        };
+        if !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    out
+}
+
+/// Find the one pane `token` names: pane id, `workspace/label`, bare pane
+/// label, or a workspace label when that workspace has exactly one agent.
 pub fn resolve<'a>(panes: &'a [PaneSnapshot], token: &str) -> Result<&'a PaneSnapshot, String> {
-    let hits: Vec<&PaneSnapshot> = panes
+    let exact: Vec<&PaneSnapshot> = panes
         .iter()
         .filter(|p| {
             p.pane_id == token
@@ -143,12 +187,40 @@ pub fn resolve<'a>(panes: &'a [PaneSnapshot], token: &str) -> Result<&'a PaneSna
                     .is_some_and(|l| l.eq_ignore_ascii_case(token))
         })
         .collect();
-    match hits.as_slice() {
-        [] => Err(format!("no pane `{token}` on this machine")),
+    match exact.as_slice() {
+        [one] => return Ok(one),
+        [] => {}
+        many => {
+            return Err(format!(
+                "`{token}` matches {}; use one of those",
+                names(many)
+            ))
+        }
+    }
+    let in_ws: Vec<&PaneSnapshot> = panes
+        .iter()
+        .filter(|p| {
+            p.is_agent()
+                && p.workspace_label
+                    .as_deref()
+                    .unwrap_or(&p.workspace_id)
+                    .eq_ignore_ascii_case(token)
+        })
+        .collect();
+    match in_ws.as_slice() {
         [one] => Ok(one),
-        _ => Err(format!(
-            "`{token}` matches {} panes; use the pane id",
-            hits.len()
+        [] => {
+            let known = aliases(panes);
+            Err(if known.is_empty() {
+                format!("no pane `{token}` on this machine")
+            } else {
+                format!("no pane `{token}`; try: {}", known.join(", "))
+            })
+        }
+        many => Err(format!(
+            "`{token}` has {} agents: {}; name one",
+            many.len(),
+            names(many)
         )),
     }
 }
@@ -260,6 +332,8 @@ pub struct Settings {
     /// Pane allowlist rules (see [`pane_allowed`]).
     pub panes: Vec<String>,
     pub max_prompt_chars: usize,
+    /// Machine name optional: a first word that isn't it is the pane.
+    pub default_host: bool,
 }
 
 /// One channel message, reduced to what the decision needs. The adapter has
@@ -313,7 +387,7 @@ pub fn decide(
     if msg.author == s.bot || !msg.mentions_bot {
         return Decision::Ignore;
     }
-    let cmd = match parse(msg.content, &s.bot_names, &s.machine) {
+    let cmd = match parse(msg.content, &s.bot_names, &s.machine, s.default_host) {
         Parsed::NotAddressed | Parsed::OtherMachine => return Decision::Ignore,
         p => p,
     };
@@ -363,15 +437,147 @@ pub fn decide(
     }
 }
 
+/// Longest agent answer posted back into a command's thread.
+pub const MAX_ANSWER: usize = 1500;
+
+/// Reply carrying an agent's final message for a prompt sent from the
+/// channel: redacted, line breaks kept, capped with a pointer to the machine.
+pub fn answer_reply(hub: &str, machine: &str, text: &str) -> String {
+    let clean = super::redact::redact(text);
+    let body = super::hooks::tidy(&clean, MAX_ANSWER);
+    let cut = body.ends_with('…');
+    let mut out = format!("💬 **{hub}** answered:\n\n{body}");
+    if cut {
+        out.push_str(&format!("\n\n_…more on {machine}_"));
+    }
+    out
+}
+
 /// Reply text for `help`.
-pub fn help_text(machine: &str, bot_name: &str) -> String {
-    format!(
-        "**{bot_name} on {machine}**\n\
-         `@{bot_name} {machine} <pane> <text>`: send text to an allowlisted agent \
-         (pane id, `workspace/label`, or label)\n\
-         `@{bot_name} {machine} status` · `board` · `help`\n\
-         `@{bot_name} status`: every host answers"
-    )
+/// Everything the cheat sheet says that depends on config and live panes.
+#[derive(Debug, Clone)]
+pub struct Sheet<'a> {
+    pub machine: &'a str,
+    pub bot_name: &'a str,
+    /// Short names that work right now ([`aliases`]).
+    pub aliases: &'a [String],
+    /// Machine name optional in commands.
+    pub default_host: bool,
+    /// Inbound commands are live.
+    pub inbound: bool,
+    pub rate_max: usize,
+    pub rate_window_secs: u64,
+    pub max_prompt_chars: usize,
+    /// Needs-you pings say what the agent waits on; answers come back.
+    pub hook_text: bool,
+    /// Pane rules whose "finished" is pinged.
+    pub finished: &'a [String],
+    /// Free-form notes from config (accounts, house rules), markdown.
+    pub extra: &'a str,
+}
+
+/// The cheat sheet: on the canvas (top) and as the `help` reply.
+pub fn cheat_sheet(s: &Sheet<'_>) -> String {
+    let b = s.bot_name;
+    let m = s.machine;
+    let prefix = if s.default_host {
+        String::new()
+    } else {
+        format!("{m} ")
+    };
+    let example = s
+        .aliases
+        .first()
+        .map(|a| a.to_ascii_lowercase())
+        .unwrap_or_else(|| "<pane>".into());
+    let names = if s.aliases.is_empty() {
+        "_(none right now)_".to_string()
+    } else {
+        s.aliases
+            .iter()
+            .map(|a| format!("`{a}`"))
+            .collect::<Vec<_>>()
+            .join(" · ")
+    };
+    let finished = match s.finished {
+        [] => None,
+        [one] if one == "*" => Some("any agent **finishes** a turn".to_string()),
+        rules => Some(format!(
+            "**{}** finishes a turn",
+            rules
+                .iter()
+                .map(|r| r.trim_end_matches("/*"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    };
+    let mut out = format!("### {b} cheat sheet\n\n**Where things are**\n");
+    out.push_str(&format!(
+        "- **Board**: the table further down this canvas. Every agent on {m} and what it is doing; updates itself, never pings you.\n"
+    ));
+    out.push_str("- **Pings** (chat messages in this channel) only when:\n");
+    out.push_str(&format!(
+        "  - an agent **needs you** (permission prompt or question){}\n",
+        if s.hook_text {
+            ", with what it is waiting on"
+        } else {
+            ""
+        }
+    ));
+    if let Some(f) = finished {
+        out.push_str(&format!(
+            "  - {f}{}\n",
+            if s.hook_text {
+                ", with the first line of its answer"
+            } else {
+                ""
+            }
+        ));
+    }
+    if s.inbound {
+        out.push_str("  - the bot replies to your commands (in their thread)\n");
+        out.push_str(&format!(
+            "\n**Commands** (type in this channel)\n\
+             - `@{b} status`: how many agents are working / need you / done\n\
+             - `@{b} {m} board`: the board table in chat\n\
+             - `@{b} help`: this sheet\n\
+             - `@{b} {prefix}{example} check today's orders`: sends that text to that agent{}\n\
+             - Short names: {names} (a workspace with one agent, or a pane label)\n\
+             - Full form: `@{b} {m} <workspace/label or pane id> <text>`\n",
+            if s.hook_text {
+                "; its answer comes back in your thread"
+            } else {
+                ""
+            }
+        ));
+        out.push_str(&format!(
+            "\n**Limits**\n\
+             - Text only. You can't approve permission prompts from here; do that at {m}.\n\
+             - {} commands per {}s · up to {} characters · can't start with `-`\n\
+             - Only the owner accounts in the bot's config are obeyed; anyone else is ignored.\n",
+            s.rate_max, s.rate_window_secs, s.max_prompt_chars
+        ));
+        if s.hook_text {
+            out.push_str(&format!(
+                "- Secrets in agent text are masked; long answers are cut (\"…more on {m}\").\n"
+            ));
+        }
+    }
+    out.push_str(
+        "\n**Buzz tips**\n\
+         - Reply in the thread under a message to keep the channel tidy.\n\
+         - Other channels: browse the channel list and Join.\n",
+    );
+    let extra = s.extra.trim();
+    if !extra.is_empty() {
+        out.push_str(&format!("\n**Notes**\n{extra}\n"));
+    }
+    out.push_str(&format!(
+        "\n**Off switch and logs** (on {m})\n\
+         - Stop: `systemctl --user disable --now herdr-buzz` (start again: `enable --now`)\n\
+         - Logs: `journalctl --user -u herdr-buzz -f` · commands: `~/.local/state/herdr-buzz/inbound.log`\n"
+    ));
+    out
 }
 
 /// One-line summary for `status`.
@@ -420,7 +626,7 @@ mod tests {
 
     #[test]
     fn grammar() {
-        let p = |s: &str| parse(s, &names(), ME);
+        let p = |s: &str| parse(s, &names(), ME, false);
         assert_eq!(
             p("@Herdr Bot rig w1:p2 run the tests"),
             prompt("w1:p2", "run the tests")
@@ -454,6 +660,23 @@ mod tests {
         assert_eq!(p("@Herdr Bots rig status"), Parsed::NotAddressed);
         assert_eq!(p("@Herdr Bot"), Parsed::NotAddressed);
         assert_eq!(p("nostr:note1xyz rig status"), Parsed::NotAddressed);
+
+        // Machine name optional.
+        let d = |s: &str| parse(s, &names(), ME, true);
+        assert_eq!(
+            d("@Herdr Bot tsh check the queue"),
+            prompt("tsh", "check the queue")
+        );
+        assert_eq!(d("@Herdr Bot rig tsh go"), prompt("tsh", "go"));
+        assert_eq!(
+            d("@Herdr Bot status"),
+            Parsed::Cmd(Command::Verb(Verb::Status))
+        );
+        assert_eq!(
+            d("@Herdr Bot tsh"),
+            Parsed::Usage("no prompt text after the pane name")
+        );
+        assert_eq!(d("hi"), Parsed::NotAddressed);
     }
 
     #[test]
@@ -480,8 +703,18 @@ mod tests {
         assert_eq!(resolve(&panes, "w1:p1").unwrap().pane_id, "w1:p1");
         assert_eq!(resolve(&panes, "ops/API").unwrap().pane_id, "w2:p1");
         assert_eq!(resolve(&panes, "deploy").unwrap().pane_id, "w2:p2");
-        assert!(resolve(&panes, "api").unwrap_err().contains("matches 2"));
-        assert!(resolve(&panes, "nope").unwrap_err().contains("no pane"));
+        let err = resolve(&panes, "api").unwrap_err();
+        assert!(
+            err.contains("`CW/api`") && err.contains("`Ops/api`"),
+            "{err}"
+        );
+        // Workspace alias: CW has one agent, Ops has two.
+        assert_eq!(resolve(&panes, "cw").unwrap().pane_id, "w1:p1");
+        let err = resolve(&panes, "ops").unwrap_err();
+        assert!(err.contains("has 2 agents"), "{err}");
+        let err = resolve(&panes, "nope").unwrap_err();
+        assert!(err.contains("try: CW, api, deploy"), "{err}");
+        assert_eq!(aliases(&panes), vec!["CW", "api", "deploy"]);
     }
 
     #[test]
@@ -530,6 +763,7 @@ mod tests {
             owners: ["owner".to_string()].into_iter().collect(),
             panes: vec!["CW/*".into()],
             max_prompt_chars: 50,
+            default_host: false,
         }
     }
 
@@ -656,6 +890,19 @@ mod tests {
     }
 
     #[test]
+    fn answers_are_redacted_and_capped() {
+        let a = answer_reply("TSH", "rig", "Done.\n\n- token=abcd1234efgh\n- ok");
+        assert_eq!(
+            a,
+            "💬 **TSH** answered:\n\nDone.\n\n- token=[redacted]\n- ok"
+        );
+        let long = answer_reply("TSH", "rig", &"x".repeat(MAX_ANSWER + 50));
+        assert!(long.ends_with("…\n\n_…more on rig_"), "{long}");
+        // A note the hook already capped (ends with …) also gets the pointer.
+        assert!(answer_reply("TSH", "rig", "short but cut…").ends_with("_…more on rig_"));
+    }
+
+    #[test]
     fn status_and_help_text() {
         let panes = vec![
             pane("w1:p1", "CW", Some("api"), AgentState::Idle),
@@ -663,6 +910,44 @@ mod tests {
         ];
         let s = status_line("rig", &panes);
         assert!(s.contains("2 agents") && s.contains("🔴 1 blocked") && s.contains("⚪ 1 idle"));
-        assert!(help_text("rig", "Herdr Bot").contains("@Herdr Bot rig status"));
+        let aliases = vec!["CW".to_string(), "TSH".to_string()];
+        let finished = vec!["Ops/*".to_string()];
+        let sheet = Sheet {
+            machine: "rig",
+            bot_name: "Herdr Bot",
+            aliases: &aliases,
+            default_host: true,
+            inbound: true,
+            rate_max: 5,
+            rate_window_secs: 60,
+            max_prompt_chars: 2000,
+            hook_text: true,
+            finished: &finished,
+            extra: "- Work account: A\n- Personal: B",
+        };
+        let text = cheat_sheet(&sheet);
+        for want in [
+            "`@Herdr Bot cw check today's orders`",
+            "`CW` · `TSH`",
+            "**Ops** finishes a turn",
+            "5 commands per 60s",
+            "- Work account: A",
+            "systemctl --user disable --now herdr-buzz",
+        ] {
+            assert!(text.contains(want), "missing {want:?} in:\n{text}");
+        }
+        let quiet = cheat_sheet(&Sheet {
+            inbound: false,
+            hook_text: false,
+            finished: &[],
+            default_host: false,
+            extra: "",
+            ..sheet
+        });
+        assert!(
+            !quiet.contains("**Commands**")
+                && !quiet.contains("finishes")
+                && !quiet.contains("**Notes**")
+        );
     }
 }

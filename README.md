@@ -98,12 +98,19 @@ Owners can @mention the bot in the channel to prompt an agent:
 
 ```text
 @Herdr Bot <machine> <pane> <text>        send <text> to one agent (then Enter)
+@Herdr Bot <pane> <text>                  same, with [inbound] default_host = true
 @Herdr Bot <machine> status|board|help    read-only, this host
 @Herdr Bot status                         read-only, every host answers
 ```
 
-`<pane>` is a pane id (`w1:p2`), `workspace/label` as shown on the board, or a bare pane label.
-The bot answers in a thread: sent, refused (and why), or what herdr said.
+`<pane>` is a pane id (`w1:p2`), `workspace/label` as shown on the board, a bare pane label, or a
+workspace name when that workspace has one agent (`tsh`). Unknown or ambiguous names get a reply
+listing what works. The bot answers in a thread: sent, refused (and why), or what herdr said.
+With `buzz.include_hook_text = true` and the Claude Code hooks installed, the agent's final
+message for that turn is posted back into the same thread (redacted, up to 1,500 characters).
+
+`[board] cheatsheet = true` keeps a cheat sheet (the same text `@Herdr Bot help` returns) in its
+own section at the top of the channel canvas, above the board.
 
 This is remote control of agents that have shell access, so every layer defaults to "no":
 
