@@ -87,7 +87,10 @@ impl RelayClient {
     /// NIP-29 kind:9000 self-add with `role=bot`. Open channels accept it;
     /// private channels need an admin to add the bot instead.
     pub async fn announce_membership(&mut self) -> Result<()> {
+        // nostr 0.44 drops a `p` tag naming the signer unless self-tagging is
+        // allowed; the relay then rejects the add as "missing p tag".
         let event = EventBuilder::new(Kind::Custom(9000), "")
+            .allow_self_tagging()
             .tags([
                 Tag::parse(["h", &self.channel.to_string()])?,
                 Tag::parse(["p", &self.keys.public_key().to_hex()])?,
@@ -398,6 +401,10 @@ mod tests {
         assert_eq!(tag(&seen[0], "challenge").as_deref(), Some("challenge-1"));
         assert!(seen[1].content.contains("Herdr Bot"));
         assert_eq!(tag(&seen[2], "role").as_deref(), Some("bot"));
+        assert_eq!(
+            tag(&seen[2], "p").as_deref(),
+            Some(keys.public_key().to_hex().as_str())
+        );
         assert_eq!(
             tag(&seen[3], "h").as_deref(),
             Some(channel.to_string().as_str())
