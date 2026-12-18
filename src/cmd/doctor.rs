@@ -62,7 +62,7 @@ pub async fn run(config_path: &Path, offline: bool) -> Result<()> {
         }
     };
 
-    match super::herdr_source(&cfg)?.snapshot().await {
+    let panes = match super::herdr_source(&cfg)?.snapshot().await {
         Ok(panes) => {
             let agents = panes.iter().filter(|p| p.is_agent()).count();
             r.ok(format!(
@@ -73,9 +73,15 @@ pub async fn run(config_path: &Path, offline: bool) -> Result<()> {
             if agents == 0 {
                 r.warn("no agent panes visible (check herdr.workspaces filter)");
             }
+            Some(panes)
         }
-        Err(e) => r.fail(format!("herdr: {e:#}")),
-    }
+        Err(e) => {
+            r.fail(format!("herdr: {e:#}"));
+            None
+        }
+    };
+
+    check_inbound(&mut r, &cfg, panes.as_deref());
 
     if cfg.board.enabled {
         r.ok(format!(
@@ -158,4 +164,47 @@ async fn relay_checks(cfg: &Config, keys: nostr::Keys, r: &mut Report) -> Result
     }
     client.close().await;
     Ok(())
+}
+
+/// Inbound (v0.4): say whether it can run and what it would obey.
+fn check_inbound(r: &mut Report, cfg: &Config, panes: Option<&[crate::core::model::PaneSnapshot]>) {
+    let i = &cfg.inbound;
+    if !i.enabled {
+        r.ok("inbound commands off ([inbound] enabled = false)");
+        return;
+    }
+    let allowed = panes.map(|ps| {
+        ps.iter()
+            .filter(|p| p.is_agent() && crate::core::inbound::pane_allowed(&i.panes, p))
+            .count()
+    });
+    r.ok(format!(
+        "inbound configured: {} owner(s), {} pane rule(s){}; active only with `daemon --enable-inbound`",
+        i.owners.len(),
+        i.panes.len(),
+        allowed
+            .map(|n| format!(" matching {n} agent pane(s) now"))
+            .unwrap_or_default()
+    ));
+    if i.panes.is_empty() {
+        r.warn("inbound.panes is empty: only status/board/help will work");
+    } else if allowed == Some(0) {
+        r.warn("inbound.panes matches no agent pane right now");
+    }
+    if !on_path(&cfg.herdr.bin) {
+        r.warn(format!(
+            "herdr binary `{}` not found; prompts would fail (systemd user units often lack ~/.local/bin: set [herdr] bin to an absolute path)",
+            cfg.herdr.bin
+        ));
+    }
+}
+
+/// Is `bin` an existing path, or found on `$PATH`?
+fn on_path(bin: &str) -> bool {
+    if bin.contains('/') {
+        return Path::new(bin).is_file();
+    }
+    std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).any(|d| d.join(bin).is_file()))
+        .unwrap_or(false)
 }

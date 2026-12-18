@@ -96,6 +96,51 @@ pub fn read_notes(dir: &Path) -> Notes {
     notes
 }
 
+/// Inbound audit log (v0.4): `$XDG_STATE_HOME/herdr-buzz/inbound.log`.
+pub fn inbound_log_path() -> Result<PathBuf> {
+    Ok(xdg_state_home()?.join(APP_DIR).join("inbound.log"))
+}
+
+/// One audit line per inbound command that named the bot. Never the prompt
+/// text, only its length.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct AuditEntry<'a> {
+    /// Unix seconds when the bridge handled it.
+    pub at: u64,
+    pub event_id: &'a str,
+    /// Author as npub.
+    pub author: &'a str,
+    /// `prompted`, `failed`, `answered`, `refused`.
+    pub decision: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt_chars: Option<usize>,
+}
+
+/// Append one JSON line (dir 0700, file 0600).
+pub fn append_audit(path: &Path, entry: &AuditEntry<'_>) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+            .with_context(|| format!("creating {}", dir.display()))?;
+    }
+    let mut f = OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .open(path)
+        .with_context(|| format!("opening {}", path.display()))?;
+    let mut line = serde_json::to_string(entry)?;
+    line.push('\n');
+    f.write_all(line.as_bytes())
+        .with_context(|| format!("writing {}", path.display()))
+}
+
 /// The last `max` bytes of a file, from a UTF-8 boundary-safe point.
 pub fn read_tail(path: &Path, max: u64) -> Result<String> {
     use std::io::{Seek, SeekFrom};
@@ -158,5 +203,45 @@ mod tests {
         std::fs::write(&p, "0123456789").unwrap();
         assert_eq!(read_tail(&p, 4).unwrap(), "6789");
         assert_eq!(read_tail(&p, 100).unwrap(), "0123456789");
+    }
+
+    #[test]
+    fn audit_log_is_private_and_append_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state").join("inbound.log");
+        let entry = AuditEntry {
+            at: 1,
+            event_id: "e1",
+            author: "npub1x",
+            decision: "prompted",
+            reason: None,
+            target: Some("CW/api"),
+            prompt_chars: Some(9),
+        };
+        append_audit(&path, &entry).unwrap();
+        append_audit(
+            &path,
+            &AuditEntry {
+                decision: "refused",
+                reason: Some("author is not an owner"),
+                target: None,
+                prompt_chars: None,
+                ..entry
+            },
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<serde_json::Value> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["target"], "CW/api");
+        assert_eq!(lines[0]["prompt_chars"], 9);
+        assert!(lines[1].get("target").is_none());
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(mode(path.parent().unwrap()), 0o700);
     }
 }
