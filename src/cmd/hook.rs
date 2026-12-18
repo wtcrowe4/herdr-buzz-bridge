@@ -12,7 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result};
 
 use crate::core::hooks::{
-    clean, last_assistant_text, parse_hook_input, HookKind, HookNote, MAX_STORED,
+    last_assistant_text, parse_hook_input, pending_tool, tidy, HookKind, HookNote, MAX_STORED,
 };
 use crate::spool;
 
@@ -49,18 +49,28 @@ fn record_into(dir: &Path, pane_id: &str, stdin: impl Read, at: u64) -> Result<(
     let Some(input) = parse_hook_input(&v) else {
         return Ok(());
     };
-    let text = input
-        .text
-        .or_else(|| match (input.kind, &input.transcript_path) {
-            (HookKind::Stop, Some(path)) => spool::read_tail(Path::new(path), TRANSCRIPT_TAIL)
-                .ok()
-                .and_then(|tail| last_assistant_text(&tail)),
-            _ => None,
-        });
-    let Some(text) = text
-        .map(|t| clean(&t, MAX_STORED))
-        .filter(|t| !t.is_empty())
-    else {
+    let tail = || {
+        input
+            .transcript_path
+            .as_deref()
+            .and_then(|p| spool::read_tail(Path::new(p), TRANSCRIPT_TAIL).ok())
+    };
+    let text = match input.kind {
+        // Stop: the event's own text, else the transcript's last answer.
+        HookKind::Stop => input
+            .text
+            .or_else(|| tail().and_then(|t| last_assistant_text(&t))),
+        // Notification: the message, plus what the agent is waiting to do
+        // ("…permission to use Bash: git push origin main").
+        HookKind::Notification => {
+            let tool = tail().and_then(|t| pending_tool(&t));
+            match (input.text, tool) {
+                (Some(m), Some(t)) => Some(format!("{m} — {t}")),
+                (m, t) => m.or(t),
+            }
+        }
+    };
+    let Some(text) = text.map(|t| tidy(&t, MAX_STORED)).filter(|t| !t.is_empty()) else {
         return Ok(());
     };
     spool::write_note(
@@ -98,7 +108,7 @@ mod tests {
             json!({
                 "hook_event_name": "Notification",
                 "notification_type": "permission_prompt",
-                "message": "Claude needs your permission\nto use Bash"
+                "message": "Claude needs your permission to use Bash"
             }),
         )
         .unwrap();
@@ -106,6 +116,48 @@ mod tests {
         assert_eq!(n.kind, HookKind::Notification);
         assert_eq!(n.text, "Claude needs your permission to use Bash");
         assert_eq!(n.at, 7);
+    }
+
+    #[test]
+    fn notification_names_the_pending_tool() {
+        let tmp = tempfile::tempdir().unwrap();
+        let transcript = tmp.path().join("t.jsonl");
+        std::fs::write(
+            &transcript,
+            json!({"type":"assistant","message":{"content":[
+                {"type":"tool_use","name":"Bash","input":{"command":"git push origin main"}}]}})
+            .to_string(),
+        )
+        .unwrap();
+        let spool_dir = tmp.path().join("hooks");
+        feed(
+            &spool_dir,
+            json!({
+                "hook_event_name": "Notification",
+                "notification_type": "permission_prompt",
+                "message": "Claude needs your permission to use Bash",
+                "transcript_path": transcript
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            spool::read_notes(&spool_dir)["wS:p1"].text,
+            "Claude needs your permission to use Bash — Bash: git push origin main"
+        );
+    }
+
+    #[test]
+    fn stop_keeps_line_breaks() {
+        let tmp = tempfile::tempdir().unwrap();
+        feed(
+            tmp.path(),
+            json!({"hook_event_name": "Stop", "last_assistant_message": "Done.\n\n- a\n- b"}),
+        )
+        .unwrap();
+        assert_eq!(
+            spool::read_notes(tmp.path())["wS:p1"].text,
+            "Done.\n\n- a\n- b"
+        );
     }
 
     #[test]

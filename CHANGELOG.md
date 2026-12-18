@@ -6,6 +6,20 @@ All notable changes to this project are documented here. Format follows
 ## [Unreleased]
 
 ### Added
+- Context in messages: "needs you" pings name the hub (workspace) and say what
+  the agent is waiting on (the hook now adds the pending tool call from the
+  transcript, e.g. `Bash: git push origin main`; up to 300 chars); "finished"
+  pings carry the first line of the final message.
+- Answers: a prompt sent from the channel gets the agent's final message
+  posted back into its thread when the turn ends (needs hook notes).
+- Secret redaction (nsec, 64-hex, PEM private keys, common API tokens, JWTs,
+  bearer tokens, URL credentials, `password=`-style values) on all agent text
+  that is posted.
+- Pane aliases: a workspace name resolves to its agent when it has exactly
+  one; errors list the names that work. `inbound.default_host` makes the
+  machine name optional.
+- `[board] cheatsheet`: a cheat sheet section at the top of the canvas, the
+  same text `@Herdr Bot help` returns.
 - `[notify]` chat filter: `blocked_panes` and `finished_panes` (pane rules:
   `*`, `workspace/*`, `workspace/label`, pane id; `[]` = never) choose which
   transitions post a message. Defaults keep posting everything. Filtered

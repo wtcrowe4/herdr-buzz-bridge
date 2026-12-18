@@ -172,10 +172,10 @@ mod tests {
         let blocked = b
             .step(&[pane("p1", AgentState::Blocked)], t0 + s(6))
             .unwrap();
-        assert!(blocked.contains("blocked"), "{blocked}");
+        assert!(blocked.contains("needs you"), "{blocked}");
         assert_eq!(b.step(&[pane("p1", AgentState::Working)], t0 + s(9)), None);
         let done = b.step(&[pane("p1", AgentState::Done)], t0 + s(12)).unwrap();
-        assert!(done.contains("finished (done)"), "{done}");
+        assert!(done.contains("✅ **ws** finished"), "{done}");
         // Nothing changes -> nothing posted.
         assert_eq!(b.step(&[pane("p1", AgentState::Done)], t0 + s(15)), None);
     }
@@ -220,7 +220,7 @@ mod tests {
                 &stop_note(499, "Shipped the fix"),
             )
             .unwrap();
-        assert!(msg.ends_with("— “Shipped the fix”"), "{msg}");
+        assert!(msg.contains("finished: “Shipped the fix”"), "{msg}");
     }
 
     #[test]

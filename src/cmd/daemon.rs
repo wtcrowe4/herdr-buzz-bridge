@@ -10,11 +10,11 @@ use anyhow::{Context, Result};
 use tokio::signal::unix::{signal, SignalKind};
 
 use crate::buzz::relay::{Membership, RelayClient, BOT_NAME};
-use crate::buzz::{sync_canvas_section, BuzzSink, SyncOutcome};
+use crate::buzz::{sync_canvas, BuzzSink, SyncOutcome};
 use crate::config::{load_keys, Config};
 use crate::core::bridge::Bridge;
-use crate::core::canvas::{board_table, live_body, offline_body};
-use crate::core::hooks::Notes;
+use crate::core::canvas::{board_table, live_body, offline_body, Place, CHEATSHEET_ID};
+use crate::core::hooks::{HookKind, Notes};
 use crate::core::inbound::{self, Decision, Guard, Incoming, Settings, Verb};
 use crate::core::model::PaneSnapshot;
 use crate::herdr::HerdrSource;
@@ -25,8 +25,33 @@ const MAX_PENDING: usize = 20;
 const MAX_BACKOFF: Duration = Duration::from_secs(120);
 /// How long a clean shutdown may spend delivering the "stopped" board.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
+/// Give up waiting for an agent's answer to a channel prompt after this.
+const ANSWER_WAIT_SECS: u64 = 2 * 3600;
 /// How often to retry an inbound subscription the relay closed.
 const RESUBSCRIBE_EVERY: Duration = Duration::from_secs(60);
+
+/// The cheat sheet for this host, from config and the live panes.
+fn sheet_text(cfg: &Config, panes: &[PaneSnapshot], inbound_on: bool) -> String {
+    let aliases: Vec<String> = inbound::aliases(panes)
+        .into_iter()
+        .filter(|a| {
+            inbound::resolve(panes, a).is_ok_and(|p| inbound::pane_allowed(&cfg.inbound.panes, p))
+        })
+        .collect();
+    inbound::cheat_sheet(&inbound::Sheet {
+        machine: &cfg.machine,
+        bot_name: &cfg.buzz.display_name,
+        aliases: &aliases,
+        default_host: cfg.inbound.default_host,
+        inbound: inbound_on,
+        rate_max: cfg.inbound.rate_max,
+        rate_window_secs: cfg.inbound.rate_window_secs,
+        max_prompt_chars: cfg.inbound.max_prompt_chars,
+        hook_text: cfg.buzz.include_hook_text,
+        finished: &cfg.notify.finished_panes,
+        extra: &cfg.board.cheatsheet_extra,
+    })
+}
 
 fn unix_now() -> u64 {
     SystemTime::now()
@@ -69,6 +94,7 @@ pub async fn run(config_path: &Path, dry_run: bool, enable_inbound: bool) -> Res
         Outbox::Relay(Box::new(r))
     };
     let mut last_panes: Vec<PaneSnapshot> = Vec::new();
+    let mut last_notes = Notes::new();
 
     let mut tick = tokio::time::interval(Duration::from_secs(cfg.herdr.poll_interval_secs));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -112,7 +138,7 @@ pub async fn run(config_path: &Path, dry_run: bool, enable_inbound: bool) -> Res
                 return Ok(());
             }
             Wake::Relay(Err(e)) => out.disconnected(&e),
-            Wake::Relay(Ok(())) => out.handle_inbound(&last_panes).await,
+            Wake::Relay(Ok(())) => out.handle_inbound(&last_panes, &last_notes).await,
             Wake::Tick => {
                 match source.snapshot().await {
                     Ok(panes) => {
@@ -132,11 +158,17 @@ pub async fn run(config_path: &Path, dry_run: bool, enable_inbound: bool) -> Res
                         if let Some(sch) = schedule.as_mut() {
                             let details = bridge.board_details(&panes, &notes, now_unix);
                             let table = board_table(&cfg.machine, &panes, &details);
-                            if sch.take(&table, now) {
-                                out.set_board(live_body(&table, now_unix));
+                            let sheet = cfg
+                                .board
+                                .cheatsheet
+                                .then(|| sheet_text(&cfg, &panes, inbound_state == "on"));
+                            let key = format!("{table}{}", sheet.as_deref().unwrap_or(""));
+                            if sch.take(&key, now) {
+                                out.set_board(live_body(&table, now_unix), sheet);
                             }
                         }
                         last_panes = panes;
+                        last_notes = notes;
                     }
                     Err(e) => {
                         if !herdr_down {
@@ -146,7 +178,7 @@ pub async fn run(config_path: &Path, dry_run: bool, enable_inbound: bool) -> Res
                     }
                 }
                 out.flush().await;
-                out.handle_inbound(&last_panes).await;
+                out.handle_inbound(&last_panes, &last_notes).await;
             }
         }
     }
@@ -172,11 +204,22 @@ impl Outbox {
         }
     }
 
-    /// Replace the canvas section body to deliver (latest wins).
-    fn set_board(&mut self, body: String) {
+    /// Replace the canvas section body (and the cheat sheet, when kept) to
+    /// deliver; latest wins.
+    fn set_board(&mut self, body: String, sheet: Option<String>) {
         match self {
-            Self::Dry => println!("--- would set canvas section ---\n{body}\n"),
-            Self::Relay(r) => r.pending_board = Some(body),
+            Self::Dry => {
+                if let Some(s) = &sheet {
+                    println!("--- would set cheat sheet (top of canvas) ---\n{s}\n");
+                }
+                println!("--- would set canvas section ---\n{body}\n");
+            }
+            Self::Relay(r) => {
+                r.pending_board = Some(body);
+                if sheet.is_some() {
+                    r.sheet = sheet;
+                }
+            }
         }
     }
 
@@ -197,9 +240,10 @@ impl Outbox {
         }
     }
 
-    async fn handle_inbound(&mut self, panes: &[PaneSnapshot]) {
+    async fn handle_inbound(&mut self, panes: &[PaneSnapshot], notes: &Notes) {
         if let Self::Relay(r) = self {
             r.handle_inbound(panes).await;
+            r.deliver_answers(notes).await;
         }
     }
 
@@ -212,7 +256,7 @@ impl Outbox {
     /// Deliver the "stopped" board (best effort, bounded) and close.
     async fn shutdown(mut self, offline_board: Option<String>) {
         if let Some(body) = offline_board {
-            self.set_board(body);
+            self.set_board(body, None);
         }
         if let Self::Relay(mut r) = self {
             if r.pending_board.is_some()
@@ -239,6 +283,8 @@ struct RelayOutbox {
     pending: VecDeque<String>,
     /// Canvas section body not yet written; only the newest matters.
     pending_board: Option<String>,
+    /// Cheat sheet kept at the top of the canvas (written with the board).
+    sheet: Option<String>,
     backoff: Duration,
     next_attempt: Instant,
     /// Inbound commands (v0.4); `None` unless both switches are on.
@@ -249,11 +295,24 @@ struct RelayOutbox {
 struct InboundState {
     settings: Settings,
     guard: Guard,
-    display_name: String,
     herdr_bin: String,
     log: PathBuf,
     since: u64,
     last_subscribe: Option<Instant>,
+    /// For the `help` reply (same text as the canvas cheat sheet).
+    cfg: Config,
+    /// Post the agent's final message back into the command's thread (needs
+    /// hook notes: `buzz.include_hook_text`).
+    answers: bool,
+    /// Prompts sent from the channel, by pane id, awaiting the agent's answer.
+    pending: HashMap<String, PendingAnswer>,
+}
+
+/// A channel prompt whose answer has not been posted yet.
+struct PendingAnswer {
+    command: nostr::Event,
+    hub: String,
+    sent_at: u64,
 }
 
 impl InboundState {
@@ -267,13 +326,16 @@ impl InboundState {
                 owners: i.owner_hexes()?.into_iter().collect(),
                 panes: i.panes.clone(),
                 max_prompt_chars: i.max_prompt_chars,
+                default_host: i.default_host,
             },
             guard: Guard::new(started_at, i.max_age_secs, i.rate_max, i.rate_window_secs),
-            display_name: cfg.buzz.display_name.clone(),
             herdr_bin: cfg.herdr.bin.clone(),
             log: spool::inbound_log_path()?,
             since: started_at,
             last_subscribe: None,
+            answers: cfg.buzz.include_hook_text,
+            cfg: cfg.clone(),
+            pending: HashMap::new(),
         })
     }
 
@@ -329,6 +391,7 @@ impl RelayOutbox {
             client: None,
             pending: VecDeque::new(),
             pending_board: None,
+            sheet: None,
             backoff: Duration::from_secs(1),
             next_attempt: Instant::now(),
             inbound: None,
@@ -500,7 +563,7 @@ impl RelayOutbox {
                     let text = match v {
                         Verb::Status => inbound::status_line(machine, panes),
                         Verb::Board => board_table(machine, panes, &HashMap::new()),
-                        Verb::Help => inbound::help_text(machine, &inb.display_name),
+                        Verb::Help => sheet_text(&inb.cfg, panes, true),
                     };
                     let verb = format!("{v:?}").to_lowercase();
                     inb.audit(
@@ -520,8 +583,25 @@ impl RelayOutbox {
                     text,
                 } => {
                     let chars = text.chars().count();
+                    let sent_at = unix_now();
                     match crate::herdr::prompt::send(&inb.herdr_bin, &pane_id, &text).await {
                         Ok(()) => {
+                            let hub = panes
+                                .iter()
+                                .find(|p| p.pane_id == pane_id)
+                                .map(crate::core::board::hub)
+                                .unwrap_or_else(|| display.clone());
+                            if inb.answers {
+                                // A newer prompt to the same pane replaces the wait.
+                                inb.pending.insert(
+                                    pane_id.clone(),
+                                    PendingAnswer {
+                                        command: ev.clone(),
+                                        hub,
+                                        sent_at,
+                                    },
+                                );
+                            }
                             inb.audit(
                                 &ev,
                                 Audit {
@@ -532,9 +612,14 @@ impl RelayOutbox {
                                 },
                             );
                             format!(
-                                "📨 sent to {} on {} ({chars} chars)",
+                                "📨 sent to {} on {} ({chars} chars){}",
                                 code(&display),
-                                inb.settings.machine
+                                inb.settings.machine,
+                                if inb.answers {
+                                    "; its answer will follow here"
+                                } else {
+                                    ""
+                                }
                             )
                         }
                         Err(e) => {
@@ -559,11 +644,59 @@ impl RelayOutbox {
         }
     }
 
+    /// Post agents' final messages for prompts sent from the channel: the
+    /// pane's Stop note written after the prompt went in.
+    async fn deliver_answers(&mut self, notes: &Notes) {
+        let (Some(inb), Some(client)) = (self.inbound.as_mut(), self.client.as_mut()) else {
+            return;
+        };
+        if inb.pending.is_empty() {
+            return;
+        }
+        let now = unix_now();
+        let ready: Vec<String> = inb
+            .pending
+            .iter()
+            .filter(|(pane, p)| {
+                notes
+                    .get(*pane)
+                    .is_some_and(|n| n.kind == HookKind::Stop && n.at >= p.sent_at)
+                    || now.saturating_sub(p.sent_at) > ANSWER_WAIT_SECS
+            })
+            .map(|(pane, _)| pane.clone())
+            .collect();
+        for pane in ready {
+            let Some(p) = inb.pending.remove(&pane) else {
+                continue;
+            };
+            let Some(note) = notes
+                .get(&pane)
+                .filter(|n| n.kind == HookKind::Stop && n.at >= p.sent_at)
+            else {
+                eprintln!(
+                    "inbound: no answer from {} within {ANSWER_WAIT_SECS}s",
+                    p.hub
+                );
+                continue;
+            };
+            let text = inbound::answer_reply(&p.hub, &inb.settings.machine, &note.text);
+            match client.reply(&p.command, &text).await {
+                Ok(()) => eprintln!("inbound: posted answer from {}", p.hub),
+                Err(e) => eprintln!("inbound: answer reply failed: {e:#}"),
+            }
+        }
+    }
+
     async fn flush_board(&mut self) {
         let (Some(body), Some(client)) = (self.pending_board.as_ref(), self.client.as_mut()) else {
             return;
         };
-        match sync_canvas_section(client, &self.machine, body).await {
+        let mut sections = Vec::with_capacity(2);
+        if let Some(sheet) = &self.sheet {
+            sections.push((CHEATSHEET_ID, sheet.as_str(), Place::Top));
+        }
+        sections.push((self.machine.as_str(), body.as_str(), Place::Bottom));
+        match sync_canvas(client, &sections).await {
             Ok(SyncOutcome::Written) => {
                 eprintln!("canvas: board updated");
                 self.pending_board = None;

@@ -132,6 +132,11 @@ pub struct BoardSection {
     pub min_interval_secs: u64,
     /// Rewrite at least this often even when nothing changed (freshness stamp).
     pub refresh_secs: u64,
+    /// Keep a cheat sheet section at the top of the canvas (same text as
+    /// `@Herdr Bot help`). With several hosts, turn it on for one only.
+    pub cheatsheet: bool,
+    /// Extra markdown for the cheat sheet's Notes (accounts, house rules).
+    pub cheatsheet_extra: String,
 }
 
 impl Default for BoardSection {
@@ -140,6 +145,8 @@ impl Default for BoardSection {
             enabled: true,
             min_interval_secs: 15,
             refresh_secs: 600,
+            cheatsheet: false,
+            cheatsheet_extra: String::new(),
         }
     }
 }
@@ -205,6 +212,9 @@ pub struct InboundSection {
     pub rate_window_secs: u64,
     /// Ignore commands older than this (and anything sent before start).
     pub max_age_secs: u64,
+    /// Single-host setups: let `@Herdr Bot <pane> <text>` skip the machine
+    /// name. With several hosts, set it on at most one.
+    pub default_host: bool,
 }
 
 impl Default for InboundSection {
@@ -217,6 +227,7 @@ impl Default for InboundSection {
             rate_max: 5,
             rate_window_secs: 60,
             max_age_secs: 300,
+            default_host: false,
         }
     }
 }
