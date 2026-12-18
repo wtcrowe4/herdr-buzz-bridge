@@ -1,0 +1,37 @@
+# gitleaks config: default rules plus project-specific rules for things that
+# must never land in this public repo (Nostr keys, tailnet hostnames).
+title = "herdr-buzz-bridge"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "nostr-nsec"
+description = "Nostr private key (bech32 nsec)"
+regex = '''nsec1[02-9ac-hj-np-z]{58}'''
+tags = ["key", "nostr"]
+
+[[rules]]
+id = "nostr-npub"
+description = "Nostr public key (npub) - personal identifier, keep out of repo"
+regex = '''npub1[02-9ac-hj-np-z]{58}'''
+tags = ["identifier", "nostr"]
+
+[[rules]]
+id = "tailnet-hostname"
+description = "Tailscale MagicDNS hostname"
+regex = '''[a-z0-9-]+\.[a-z0-9-]+\.ts\.net'''
+tags = ["identifier", "network"]
+
+[[rules]]
+id = "hex-64-key-assignment"
+description = "64-char hex value assigned to a key-like name"
+regex = '''(?i)(secret|private|priv|nsec|sk)[_-]?(key)?\s*[:=]\s*["']?[0-9a-f]{64}'''
+tags = ["key"]
+
+[allowlist]
+description = "Build artefacts and lockfile checksums"
+paths = [
+  '''^target/''',
+  '''Cargo\.lock$''',
+]

@@ -1,0 +1,15 @@
+# Install: lefthook install   (requires gitleaks + cargo on PATH)
+pre-commit:
+  parallel: true
+  commands:
+    gitleaks:
+      run: gitleaks git --staged --redact --no-banner --config .gitleaks.toml
+    fmt:
+      glob: "*.rs"
+      run: cargo fmt --all -- --check
+pre-push:
+  commands:
+    gitleaks:
+      run: gitleaks git --redact --no-banner --config .gitleaks.toml
+    clippy:
+      run: cargo clippy --all-targets -- -D warnings

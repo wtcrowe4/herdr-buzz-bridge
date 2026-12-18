@@ -1,0 +1,8 @@
+/target
+.memsearch/
+# Real config and keys never live in the repo
+/config.toml
+*.nsec
+*.key
+.env
+.env.*
