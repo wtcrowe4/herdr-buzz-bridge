@@ -90,6 +90,27 @@ impl PaneSnapshot {
     }
 }
 
+/// Does `pane` match any rule? Rules: `*` (every pane), `workspace/*`,
+/// `workspace/label` as shown on the board, or a pane id. Case-insensitive
+/// except for pane ids.
+pub fn pane_matches(rules: &[String], pane: &PaneSnapshot) -> bool {
+    let display = pane.display_name();
+    let ws = pane
+        .workspace_label
+        .as_deref()
+        .unwrap_or(&pane.workspace_id);
+    rules.iter().any(|r| {
+        let r = r.trim();
+        if r == "*" {
+            return true;
+        }
+        if let Some(prefix) = r.strip_suffix("/*") {
+            return prefix.eq_ignore_ascii_case(ws);
+        }
+        r.eq_ignore_ascii_case(&display) || r == pane.pane_id
+    })
+}
+
 /// What kind of transition happened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EventKind {

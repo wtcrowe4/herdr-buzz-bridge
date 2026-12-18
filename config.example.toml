@@ -54,7 +54,8 @@ refresh_secs = 600
 enabled = false
 # Pubkeys (npub or hex) whose commands are obeyed. Nobody else, ever.
 owners = []
-# Panes that may receive prompts: "workspace/label", a pane id, or "workspace/*".
+# Panes that may receive prompts: "workspace/label", a pane id, "workspace/*",
+# or "*" for every pane.
 # Empty = only the read-only verbs work.
 panes = []
 max_prompt_chars = 2000

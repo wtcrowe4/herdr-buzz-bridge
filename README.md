@@ -111,8 +111,8 @@ This is remote control of agents that have shell access, so every layer defaults
   Either alone logs why inbound is off.
 - **Owners only.** `inbound.owners` lists the pubkeys (npub or hex) it obeys. Everyone else is
   ignored and gets no reply. Signatures are verified locally, not only by the relay.
-- **Allowlisted panes only.** `inbound.panes` takes `workspace/label`, a pane id, or
-  `workspace/*`. Unknown, ambiguous, non-agent and non-allowlisted targets are refused.
+- **Allowlisted panes only.** `inbound.panes` takes `workspace/label`, a pane id,
+  `workspace/*`, or `*` (every pane). Unknown, ambiguous, non-agent and non-allowlisted targets are refused.
 - **Prompt text only.** It runs `herdr agent prompt <pane-id> <text>` as an argv (no shell). There
   are no key sequences, no Ctrl-C, no answering permission prompts: a blocked agent is refused
   and must be answered at the machine. Text with control characters, or starting with `-`, is
