@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 use uuid::Uuid;
 
-use super::BuzzSink;
+use super::{BuzzSink, CanvasHead, CanvasWrite};
 
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 const BOT_NAME: &str = "herdr-bot";
@@ -62,7 +62,8 @@ impl RelayClient {
         client.send(json!(["AUTH", auth])).await?;
         client
             .wait_for_ok(&auth_id)
-            .await
+            .await?
+            .map_err(|reason| anyhow!("relay rejected event: {reason}"))
             .context("relay rejected NIP-42 auth (is the bot pubkey on the relay roster?)")?;
         Ok(client)
     }
@@ -142,12 +143,23 @@ impl RelayClient {
     }
 
     async fn publish(&mut self, event: Event) -> Result<()> {
+        self.publish_checked(event)
+            .await?
+            .map_err(|reason| anyhow!("relay rejected event: {reason}"))
+    }
+
+    /// Send an event; outer error = transport, inner = the relay's OK=false reason.
+    async fn publish_checked(&mut self, event: Event) -> Result<std::result::Result<(), String>> {
         let id = event.id.to_hex();
         self.send(json!(["EVENT", event])).await?;
         self.wait_for_ok(&id).await
     }
 
     async fn fetch(&mut self, filter: Filter) -> Result<Vec<Event>> {
+        self.fetch_raw(serde_json::to_value(filter)?).await
+    }
+
+    async fn fetch_raw(&mut self, filter: Value) -> Result<Vec<Event>> {
         self.sub_counter += 1;
         let sub = format!("herdr-buzz-{}", self.sub_counter);
         self.send(json!(["REQ", sub, filter])).await?;
@@ -187,12 +199,11 @@ impl RelayClient {
         }
     }
 
-    async fn wait_for_ok(&mut self, event_id: &str) -> Result<()> {
+    async fn wait_for_ok(&mut self, event_id: &str) -> Result<std::result::Result<(), String>> {
         loop {
             let v = self.next_json().await?;
             match parse_ok(&v, event_id) {
-                Some(Ok(())) => return Ok(()),
-                Some(Err(reason)) => bail!("relay rejected event: {reason}"),
+                Some(r) => return Ok(r),
                 None => {
                     if v.get(0).and_then(Value::as_str) == Some("NOTICE") {
                         eprintln!("relay notice: {v}");
@@ -231,11 +242,65 @@ impl BuzzSink for RelayClient {
         self.publish(event).await.context("posting message")
     }
 
-    async fn set_canvas(&mut self, markdown: &str) -> Result<()> {
-        let event = buzz_sdk::builders::build_set_canvas(self.channel, markdown, None)?
-            .sign_with_keys(&self.keys)?;
-        self.publish(event).await.context("setting canvas")
+    async fn get_canvas(&mut self) -> Result<Option<CanvasHead>> {
+        // The relay orders `created_at DESC, id ASC`, so limit 1 is the head.
+        // This read gates a write, so pin it to the writer pool like Buzz's
+        // own CLI does (`consistency: strong`); replicas could lag.
+        let filter = json!({
+            "kinds": [KIND_CANVAS],
+            "#h": [self.channel.to_string()],
+            "limit": 1,
+            "consistency": "strong",
+        });
+        let events = self.fetch_raw(filter).await.context("reading canvas")?;
+        Ok(canvas_head(&events))
     }
+
+    async fn put_canvas(
+        &mut self,
+        content: &str,
+        base: Option<&CanvasHead>,
+    ) -> Result<CanvasWrite> {
+        let builder = match base {
+            Some(h) => buzz_sdk::builders::build_set_canvas_after_head(
+                self.channel,
+                content,
+                &h.id,
+                h.created_at,
+            )?,
+            None => buzz_sdk::builders::build_set_canvas(self.channel, content, Some("none"))?,
+        };
+        let event = builder.sign_with_keys(&self.keys)?;
+        match self
+            .publish_checked(event)
+            .await
+            .context("writing canvas")?
+        {
+            Ok(()) => Ok(CanvasWrite::Written),
+            Err(reason) if reason.starts_with("conflict:") => Ok(CanvasWrite::Conflict(reason)),
+            Err(reason) => bail!("relay rejected event: {reason}"),
+        }
+    }
+}
+
+const KIND_CANVAS: u16 = 40100;
+
+/// The live head among canvas events: newest `created_at`, ties to the
+/// smallest id (the relay's `created_at DESC, id ASC` read order).
+fn canvas_head(events: &[Event]) -> Option<CanvasHead> {
+    events
+        .iter()
+        .filter(|e| e.kind == Kind::Custom(KIND_CANVAS))
+        .min_by(|a, b| {
+            b.created_at
+                .cmp(&a.created_at)
+                .then_with(|| a.id.to_hex().cmp(&b.id.to_hex()))
+        })
+        .map(|e| CanvasHead {
+            id: e.id.to_hex(),
+            created_at: e.created_at.as_secs(),
+            content: e.content.clone(),
+        })
 }
 
 /// `["OK", id, accepted, reason]` for our event id -> `Some(result)`.
@@ -325,7 +390,9 @@ mod tests {
     }
 
     /// Minimal fake relay: AUTH challenge, OK for every EVENT (unless its kind
-    /// is in `reject`), EOSE for every REQ. Returns the events it received.
+    /// is in `reject`), EOSE for every REQ. Canvas (40100) writes are CAS-checked
+    /// against `expected-revision` and the head is served to canvas REQs.
+    /// Returns the events it received.
     async fn fake_relay(reject: &'static [u16]) -> (String, tokio::task::JoinHandle<Vec<Event>>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
@@ -338,6 +405,7 @@ mod tests {
             .await
             .unwrap();
             let mut seen = Vec::new();
+            let mut canvas: Option<Event> = None;
             while let Some(Ok(msg)) = ws.next().await {
                 let Message::Text(text) = msg else { continue };
                 let v: Value = serde_json::from_str(&text).unwrap();
@@ -347,19 +415,40 @@ mod tests {
                         ev.verify().unwrap();
                         // NIP-42: auth events travel as AUTH, never as EVENT.
                         assert_eq!(v[0] == "AUTH", ev.kind == Kind::Authentication);
-                        let ok = !reject.contains(&ev.kind.as_u16());
-                        let reply = json!([
-                            "OK",
-                            ev.id.to_hex(),
-                            ok,
-                            if ok { "" } else { "blocked: nope" }
-                        ]);
+                        let mut ok = !reject.contains(&ev.kind.as_u16());
+                        let mut reason = if ok { "" } else { "blocked: nope" };
+                        if ok && ev.kind.as_u16() == KIND_CANVAS {
+                            let expected = ev
+                                .tags
+                                .iter()
+                                .map(|t| t.as_slice())
+                                .find(|t| t[0] == "expected-revision")
+                                .map(|t| t[1].clone());
+                            let head = canvas
+                                .as_ref()
+                                .map(|h| h.id.to_hex())
+                                .unwrap_or_else(|| "none".into());
+                            if expected.is_some_and(|e| e != head) {
+                                ok = false;
+                                reason = "conflict: canvas changed since it was loaded";
+                            } else {
+                                canvas = Some(ev.clone());
+                            }
+                        }
+                        let reply = json!(["OK", ev.id.to_hex(), ok, reason]);
                         seen.push(ev);
                         ws.send(Message::Text(reply.to_string().into()))
                             .await
                             .unwrap();
                     }
                     Some("REQ") => {
+                        let wants_canvas = v[2]["kinds"]
+                            .as_array()
+                            .is_some_and(|k| k.contains(&json!(KIND_CANVAS)));
+                        if let (true, Some(head)) = (wants_canvas, canvas.as_ref()) {
+                            let ev = json!(["EVENT", v[1], head]);
+                            ws.send(Message::Text(ev.to_string().into())).await.unwrap();
+                        }
                         let eose = json!(["EOSE", v[1]]);
                         ws.send(Message::Text(eose.to_string().into()))
                             .await
@@ -410,6 +499,85 @@ mod tests {
             Some(channel.to_string().as_str())
         );
         assert_eq!(seen[3].content, "hello **channel**");
+    }
+
+    #[tokio::test]
+    async fn canvas_read_and_compare_and_swap() {
+        let (url, relay) = fake_relay(&[]).await;
+        let channel = Uuid::parse_str("00000000-0000-0000-0000-000000000001").unwrap();
+        let mut c = RelayClient::connect(&url, Keys::generate(), channel)
+            .await
+            .unwrap();
+
+        assert_eq!(c.get_canvas().await.unwrap(), None);
+        assert_eq!(
+            c.put_canvas("# Notes", None).await.unwrap(),
+            CanvasWrite::Written
+        );
+        let head = c.get_canvas().await.unwrap().unwrap();
+        assert_eq!(head.content, "# Notes");
+
+        // Stale precondition ("no canvas yet") -> conflict, not an error.
+        assert!(matches!(
+            c.put_canvas("# Clobber", None).await.unwrap(),
+            CanvasWrite::Conflict(r) if r.starts_with("conflict:")
+        ));
+        assert_eq!(c.get_canvas().await.unwrap().unwrap().content, "# Notes");
+
+        // The daemon path: read, splice, CAS write.
+        let out = crate::buzz::sync_canvas_section(&mut c, "box", "TABLE")
+            .await
+            .unwrap();
+        assert_eq!(out, crate::buzz::SyncOutcome::Written);
+        let now = c.get_canvas().await.unwrap().unwrap();
+        assert!(now
+            .content
+            .starts_with("# Notes\n\n<!-- herdr-buzz:begin box -->"));
+        assert!(now.created_at > head.created_at || now.id != head.id);
+        c.close().await;
+
+        let seen = relay.await.unwrap();
+        let writes: Vec<&Event> = seen
+            .iter()
+            .filter(|e| e.kind.as_u16() == KIND_CANVAS)
+            .collect();
+        assert_eq!(writes.len(), 3);
+        let expected = |e: &Event| {
+            e.tags
+                .iter()
+                .map(|t| t.as_slice().to_vec())
+                .find(|t| t[0] == "expected-revision")
+                .map(|t| t[1].clone())
+        };
+        assert_eq!(expected(writes[0]).as_deref(), Some("none"));
+        assert_eq!(expected(writes[2]), Some(head.id));
+        assert!(writes.iter().all(|e| e
+            .tags
+            .iter()
+            .any(|t| t.as_slice() == ["h", channel.to_string().as_str()])));
+    }
+
+    #[test]
+    fn canvas_head_picks_newest_then_smallest_id() {
+        let keys = Keys::generate();
+        let mk = |content: &str, ts: u64| {
+            EventBuilder::new(Kind::Custom(KIND_CANVAS), content)
+                .custom_created_at(nostr::Timestamp::from(ts))
+                .sign_with_keys(&keys)
+                .unwrap()
+        };
+        let old = mk("old", 100);
+        let a = mk("a", 200);
+        let b = mk("b", 200);
+        let smaller = if a.id.to_hex() < b.id.to_hex() {
+            "a"
+        } else {
+            "b"
+        };
+        let head = canvas_head(&[old, a, b]).unwrap();
+        assert_eq!(head.content, smaller);
+        assert_eq!(head.created_at, 200);
+        assert_eq!(canvas_head(&[]), None);
     }
 
     #[tokio::test]
