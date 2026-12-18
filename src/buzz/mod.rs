@@ -6,7 +6,7 @@ use std::future::Future;
 
 use anyhow::Result;
 
-use crate::core::canvas::splice;
+use crate::core::canvas::{splice_at, Place};
 
 /// The live canvas revision a write is composed against.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,15 +54,28 @@ pub enum SyncOutcome {
 
 /// Put `body` into this machine's section of the channel canvas: read the
 /// head, splice, write with compare-and-swap, re-read and retry on conflict.
+#[cfg(test)]
 pub async fn sync_canvas_section<S: BuzzSink>(
     sink: &mut S,
     machine: &str,
     body: &str,
 ) -> Result<SyncOutcome> {
+    sync_canvas(sink, &[(machine, body, Place::Bottom)]).await
+}
+
+/// Several sections in one compare-and-swap write: `(id, body, place)`.
+pub async fn sync_canvas<S: BuzzSink>(
+    sink: &mut S,
+    sections: &[(&str, &str, Place)],
+) -> Result<SyncOutcome> {
     for _ in 0..MAX_CANVAS_ATTEMPTS {
         let head = sink.get_canvas().await?;
         let current = head.as_ref().map(|h| h.content.as_str()).unwrap_or("");
-        let next = splice(current, machine, body);
+        let next = sections
+            .iter()
+            .fold(current.to_string(), |c, (id, body, place)| {
+                splice_at(&c, id, body, *place)
+            });
         if head.is_some() && next == current {
             return Ok(SyncOutcome::Unchanged);
         }
