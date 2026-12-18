@@ -32,6 +32,10 @@ enum Command {
         /// Print messages instead of posting them (no relay connection).
         #[arg(long)]
         dry_run: bool,
+        /// Obey owner @mentions (prompt allowlisted agents). Also needs
+        /// `[inbound] enabled = true` in the config. Off by default.
+        #[arg(long)]
+        enable_inbound: bool,
     },
     /// Check config, key permissions, herdr and relay connectivity, membership.
     Doctor {
@@ -70,7 +74,10 @@ async fn main() -> Result<()> {
         None => config::default_config_path()?,
     };
     match cli.command {
-        Command::Daemon { dry_run } => cmd::daemon::run(&config_path, dry_run).await,
+        Command::Daemon {
+            dry_run,
+            enable_inbound,
+        } => cmd::daemon::run(&config_path, dry_run, enable_inbound).await,
         Command::Doctor { offline } => cmd::doctor::run(&config_path, offline).await,
         Command::Board => cmd::board::run(&config_path).await,
         Command::Init => cmd::init::run(&config_path),

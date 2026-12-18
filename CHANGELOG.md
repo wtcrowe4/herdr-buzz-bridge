@@ -6,6 +6,15 @@ All notable changes to this project are documented here. Format follows
 ## [Unreleased]
 
 ### Added
+- Inbound commands (v0.4), off by default: owners @mention the bot
+  (`@Herdr Bot <machine> <pane> <text>`) to prompt an allowlisted agent via
+  `herdr agent prompt` (argv, no shell), or ask `status` / `board` / `help`.
+  Needs `[inbound] enabled = true` and `daemon --enable-inbound`. Owner and pane
+  allowlists, local signature check, replay/age/rate guards, prompt checks
+  (length, control characters, leading `-`), threaded replies, and an audit log
+  at `$XDG_STATE_HOME/herdr-buzz/inbound.log` without prompt text.
+- `doctor`: inbound line (owners, pane rules and how many panes they match,
+  herdr binary reachable).
 - `hook` subcommand (v0.3): Claude Code Notification/Stop hook handler. Writes
   a per-pane note (permission prompt text, last assistant message) to
   `$XDG_STATE_HOME/herdr-buzz/hooks/` (0700/0600). No network, no config, no
@@ -38,6 +47,9 @@ All notable changes to this project are documented here. Format follows
 - CI (fmt, clippy `-D warnings`, tests, gitleaks), lefthook hooks, systemd user unit.
 
 ### Changed
+- daemon: skip the channel self-add when the member list already has the bot
+  (the relay refused re-adding the channel owner as `bot`, logging a warning
+  on every connect).
 - systemd unit: starts after `herdr.service` and waits up to 60s for the herdr
   socket before launching; `TimeoutStopSec=15` so the "stopped" board marker
   gets written on stop.

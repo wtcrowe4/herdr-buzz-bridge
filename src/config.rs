@@ -27,6 +27,8 @@ pub struct Config {
     pub throttle: ThrottleSection,
     #[serde(default)]
     pub board: BoardSection,
+    #[serde(default)]
+    pub inbound: InboundSection,
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
@@ -152,6 +154,71 @@ impl BoardSection {
     }
 }
 
+/// Inbound commands (v0.4): owners @mention the bot to prompt allowlisted
+/// agents. Remote control of agents with shell access, so it is off unless
+/// `enabled = true` here AND the daemon runs with `--enable-inbound`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct InboundSection {
+    pub enabled: bool,
+    /// Pubkeys (npub or hex) whose commands are obeyed. Nobody else.
+    pub owners: Vec<String>,
+    /// Panes that may receive prompts: `workspace/label` as on the board, a
+    /// pane id, or `workspace/*`. Empty = read-only verbs only.
+    pub panes: Vec<String>,
+    pub max_prompt_chars: usize,
+    /// At most `rate_max` commands per owner per `rate_window_secs`.
+    pub rate_max: usize,
+    pub rate_window_secs: u64,
+    /// Ignore commands older than this (and anything sent before start).
+    pub max_age_secs: u64,
+}
+
+impl Default for InboundSection {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            owners: Vec::new(),
+            panes: Vec::new(),
+            max_prompt_chars: 2000,
+            rate_max: 5,
+            rate_window_secs: 60,
+            max_age_secs: 300,
+        }
+    }
+}
+
+impl InboundSection {
+    /// Owner pubkeys as hex.
+    pub fn owner_hexes(&self) -> Result<Vec<String>> {
+        self.owners
+            .iter()
+            .map(|o| {
+                nostr::PublicKey::parse(o.trim())
+                    .map(|pk| pk.to_hex())
+                    .with_context(|| format!("inbound.owners: `{o}` is not an npub or hex pubkey"))
+            })
+            .collect()
+    }
+
+    fn validate(&self) -> Result<()> {
+        self.owner_hexes()?;
+        if self.enabled && self.owners.is_empty() {
+            bail!("inbound.enabled needs at least one inbound.owners entry");
+        }
+        if !(1..=8000).contains(&self.max_prompt_chars) {
+            bail!("inbound.max_prompt_chars must be 1..=8000");
+        }
+        if self.rate_max == 0 || self.rate_window_secs == 0 {
+            bail!("inbound.rate_max and inbound.rate_window_secs must be at least 1");
+        }
+        if !(30..=3600).contains(&self.max_age_secs) {
+            bail!("inbound.max_age_secs must be 30..=3600");
+        }
+        Ok(())
+    }
+}
+
 /// `$XDG_CONFIG_HOME` or `~/.config`.
 pub fn xdg_config_home() -> Result<PathBuf> {
     if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME").filter(|d| !d.is_empty()) {
@@ -219,6 +286,7 @@ impl Config {
         if self.board.refresh_secs < self.board.min_interval_secs {
             bail!("board.refresh_secs must be at least board.min_interval_secs");
         }
+        self.inbound.validate()?;
         Ok(())
     }
 
@@ -285,6 +353,29 @@ key_file = "/tmp/does-not-matter.nsec"
         assert!(c.board.enabled);
         assert_eq!(c.board.min_interval_secs, 15);
         assert_eq!(c.board.refresh_secs, 600);
+        assert!(!c.inbound.enabled);
+        assert!(c.inbound.owners.is_empty() && c.inbound.panes.is_empty());
+    }
+
+    #[test]
+    fn inbound_section() {
+        let pk = nostr::Keys::generate().public_key();
+        let npub = nostr::ToBech32::to_bech32(&pk).unwrap();
+        let ok = format!(
+            "{MIN}\n[inbound]\nenabled = true\nowners = [\"{npub}\", \"{}\"]\npanes = [\"CW/*\"]\n",
+            pk.to_hex()
+        );
+        let c = Config::parse(&ok).unwrap();
+        assert_eq!(
+            c.inbound.owner_hexes().unwrap(),
+            vec![pk.to_hex(), pk.to_hex()]
+        );
+        // Enabled with nobody to obey, or junk owners: refuse to start.
+        assert!(Config::parse(&format!("{MIN}\n[inbound]\nenabled = true\n")).is_err());
+        assert!(Config::parse(&format!("{MIN}\n[inbound]\nowners = [\"npub1nope\"]\n")).is_err());
+        assert!(Config::parse(&format!("{MIN}\n[inbound]\nmax_prompt_chars = 0\n")).is_err());
+        assert!(Config::parse(&format!("{MIN}\n[inbound]\nmax_age_secs = 5\n")).is_err());
+        assert!(Config::parse(&format!("{MIN}\n[inbound]\nsend_keys = true\n")).is_err());
     }
 
     #[test]
