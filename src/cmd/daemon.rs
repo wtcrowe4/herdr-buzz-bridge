@@ -47,7 +47,11 @@ pub async fn run(config_path: &Path, dry_run: bool, enable_inbound: bool) -> Res
         (false, false, _) => "off",
     };
     let source = super::herdr_source(&cfg)?;
-    let mut bridge = Bridge::new(cfg.machine.clone(), cfg.throttle.to_config());
+    let mut bridge = Bridge::new(
+        cfg.machine.clone(),
+        cfg.throttle.to_config(),
+        cfg.notify.rules(),
+    );
     let mut schedule = cfg.board.enabled.then(|| cfg.board.schedule());
     // Hook notes are only read at all when they may be posted.
     let hooks_dir = if cfg.buzz.include_hook_text {
@@ -83,6 +87,11 @@ pub async fn run(config_path: &Path, dry_run: bool, enable_inbound: bool) -> Res
         },
         inbound_state,
         if dry_run { " (dry run)" } else { "" }
+    );
+
+    eprintln!(
+        "chat messages: blocked for {:?}, finished for {:?} (board shows every agent)",
+        cfg.notify.blocked_panes, cfg.notify.finished_panes
     );
 
     loop {
@@ -608,17 +617,7 @@ mod tests {
         std::fs::write(&key_file, bot.secret_key().to_secret_hex()).unwrap();
         std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o600)).unwrap();
 
-        let argv_log = dir.path().join("argv");
-        let herdr = dir.path().join("herdr");
-        std::fs::write(
-            &herdr,
-            format!(
-                "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\0' \"$a\" >> '{}'; done\n",
-                argv_log.display()
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&herdr, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (herdr, argv_log) = crate::herdr::prompt::tests::fake_herdr(dir.path(), 0, "{}");
 
         let channel = uuid::Uuid::parse_str("00000000-0000-0000-0000-000000000001").unwrap();
         let started = unix_now();
@@ -659,7 +658,7 @@ enabled = true
 owners = ["{}"]
 panes = ["CW/api"]
 "#,
-            herdr.display(),
+            herdr,
             key_file.display(),
             nostr::ToBech32::to_bech32(&owner.public_key()).unwrap(),
         ))

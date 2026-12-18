@@ -145,6 +145,11 @@ Under systemd, `herdr` is often not on the unit's `PATH`: set `[herdr] bin` to a
   written when the table changed (at most every `board.min_interval_secs`, default 15) or every
   `board.refresh_secs` (default 600) to keep the "updated" stamp honest. On a clean shutdown
   the block says the daemon stopped. Turn it off with `board.enabled = false`.
+- **Choose what pings you.** `[notify]` picks which transitions become chat messages (and so
+  notifications), per event type, with the same pane rules as `inbound.panes`:
+  `blocked_panes` (needs you) and `finished_panes` (working -> done/idle). Both default to
+  `["*"]`. On a busy host, `finished_panes = []` (or just the panes you care about) keeps the
+  channel to "needs you" pings; the board still shows every agent's state.
 - **Resilient delivery.** If the relay is down, messages queue (max 20) and the daemon reconnects
   with exponential backoff. Messages the relay explicitly rejects are dropped, not retried.
 
