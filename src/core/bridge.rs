@@ -189,6 +189,7 @@ mod tests {
                 kind: HookKind::Stop,
                 text: text.into(),
                 at,
+                id: None,
             },
         )])
     }
@@ -237,6 +238,7 @@ mod tests {
                     kind: HookKind::Notification,
                     text: "needs permission".into(),
                     at: 1000,
+                    id: None,
                 },
             );
         }

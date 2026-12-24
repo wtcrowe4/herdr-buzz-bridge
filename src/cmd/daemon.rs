@@ -14,7 +14,7 @@ use crate::buzz::{sync_canvas, BuzzSink, SyncOutcome};
 use crate::config::{load_keys, Config};
 use crate::core::bridge::Bridge;
 use crate::core::canvas::{board_table, live_body, offline_body, Place, CHEATSHEET_ID};
-use crate::core::hooks::{HookKind, Notes};
+use crate::core::hooks::{HookKind, HookNote, Notes};
 use crate::core::inbound::{self, Decision, Guard, Incoming, Settings, Verb};
 use crate::core::model::PaneSnapshot;
 use crate::herdr::HerdrSource;
@@ -242,7 +242,7 @@ impl Outbox {
 
     async fn handle_inbound(&mut self, panes: &[PaneSnapshot], notes: &Notes) {
         if let Self::Relay(r) = self {
-            r.handle_inbound(panes).await;
+            r.handle_inbound(panes, notes).await;
             r.deliver_answers(notes).await;
         }
     }
@@ -304,6 +304,7 @@ struct InboundState {
     /// Post the agent's final message back into the command's thread (needs
     /// hook notes: `buzz.include_hook_text`).
     answers: bool,
+    hooks_dir: Option<PathBuf>,
     /// Prompts sent from the channel, by pane id, awaiting the agent's answer.
     pending: HashMap<String, PendingAnswer>,
 }
@@ -313,6 +314,17 @@ struct PendingAnswer {
     command: nostr::Event,
     hub: String,
     sent_at: u64,
+    cached_note: Option<HookNote>,
+    previous_note: Option<HookNote>,
+}
+
+impl PendingAnswer {
+    fn is_answer(&self, note: &HookNote) -> bool {
+        note.kind == HookKind::Stop
+            && note.at >= self.sent_at
+            && Some(note) != self.cached_note.as_ref()
+            && Some(note) != self.previous_note.as_ref()
+    }
 }
 
 impl InboundState {
@@ -334,6 +346,11 @@ impl InboundState {
             since: started_at,
             last_subscribe: None,
             answers: cfg.buzz.include_hook_text,
+            hooks_dir: cfg
+                .buzz
+                .include_hook_text
+                .then(spool::hooks_dir)
+                .transpose()?,
             cfg: cfg.clone(),
             pending: HashMap::new(),
         })
@@ -506,7 +523,7 @@ impl RelayOutbox {
     }
 
     /// Handle every queued channel message: decide, act, reply, audit.
-    async fn handle_inbound(&mut self, panes: &[PaneSnapshot]) {
+    async fn handle_inbound(&mut self, panes: &[PaneSnapshot], notes: &Notes) {
         self.ensure_subscribed().await;
         let (Some(inb), Some(client)) = (self.inbound.as_mut(), self.client.as_mut()) else {
             return;
@@ -583,6 +600,11 @@ impl RelayOutbox {
                     text,
                 } => {
                     let chars = text.chars().count();
+                    let cached_note = notes.get(&pane_id).cloned();
+                    let previous_note = inb
+                        .hooks_dir
+                        .as_deref()
+                        .and_then(|dir| spool::read_notes(dir).remove(&pane_id));
                     let sent_at = unix_now();
                     match crate::herdr::prompt::send(&inb.herdr_bin, &pane_id, &text).await {
                         Ok(()) => {
@@ -599,6 +621,8 @@ impl RelayOutbox {
                                         command: ev.clone(),
                                         hub,
                                         sent_at,
+                                        cached_note,
+                                        previous_note,
                                     },
                                 );
                             }
@@ -658,9 +682,7 @@ impl RelayOutbox {
             .pending
             .iter()
             .filter(|(pane, p)| {
-                notes
-                    .get(*pane)
-                    .is_some_and(|n| n.kind == HookKind::Stop && n.at >= p.sent_at)
+                notes.get(*pane).is_some_and(|n| p.is_answer(n))
                     || now.saturating_sub(p.sent_at) > ANSWER_WAIT_SECS
             })
             .map(|(pane, _)| pane.clone())
@@ -669,10 +691,7 @@ impl RelayOutbox {
             let Some(p) = inb.pending.remove(&pane) else {
                 continue;
             };
-            let Some(note) = notes
-                .get(&pane)
-                .filter(|n| n.kind == HookKind::Stop && n.at >= p.sent_at)
-            else {
+            let Some(note) = notes.get(&pane).filter(|n| p.is_answer(n)) else {
                 eprintln!(
                     "inbound: no answer from {} within {ANSWER_WAIT_SECS}s",
                     p.hub
@@ -738,6 +757,46 @@ mod tests {
         }
     }
 
+    #[test]
+    fn answer_must_be_a_new_stop_even_in_the_same_second() {
+        let keys = nostr::Keys::generate();
+        let command = buzz_sdk::builders::build_message(
+            uuid::Uuid::nil(),
+            "prompt",
+            None,
+            &[],
+            false,
+            &[],
+            &[],
+        )
+        .unwrap()
+        .sign_with_keys(&keys)
+        .unwrap();
+        let previous = HookNote {
+            pane_id: "p1".into(),
+            kind: HookKind::Stop,
+            text: "Done.".into(),
+            at: 42,
+            id: Some("first".into()),
+        };
+        let pending = PendingAnswer {
+            command,
+            hub: "hub".into(),
+            sent_at: 42,
+            cached_note: Some(previous.clone()),
+            previous_note: Some(previous.clone()),
+        };
+        assert!(!pending.is_answer(&previous));
+        let mut next = previous.clone();
+        next.id = Some("second".into());
+        assert!(pending.is_answer(&next));
+        next.at = 41;
+        assert!(!pending.is_answer(&next));
+        next.at = 42;
+        next.kind = HookKind::Notification;
+        assert!(!pending.is_answer(&next));
+    }
+
     /// Owner and stranger @mention the bot through a fake relay; a fake herdr
     /// records what it is asked to do.
     #[tokio::test]
@@ -786,6 +845,7 @@ bin = "{}"
 relay_url = "{url}"
 channel_id = "{channel}"
 key_file = "{}"
+include_hook_text = true
 [inbound]
 enabled = true
 owners = ["{}"]
@@ -799,18 +859,37 @@ panes = ["CW/api"]
         let mut out = RelayOutbox::new(&cfg).unwrap();
         let mut inb = InboundState::new(&cfg, &out.keys, started).unwrap();
         inb.log = dir.path().join("inbound.log");
+        let hooks_dir = dir.path().join("hooks");
+        inb.hooks_dir = Some(hooks_dir.clone());
         out.inbound = Some(inb);
 
         let panes = vec![pane("w1:p1", "api"), pane("w1:p2", "web")];
+        let mut old = HookNote {
+            pane_id: "w1:p1".into(),
+            kind: HookKind::Stop,
+            text: "previous answer".into(),
+            at: unix_now() + 60,
+            id: Some("previous".into()),
+        };
+        let cached = Notes::from([(old.pane_id.clone(), old.clone())]);
+        old.id = Some("newer previous".into());
+        spool::write_note(&hooks_dir, &old).unwrap();
         out.flush().await; // connect, profile, membership
-        out.handle_inbound(&panes).await; // subscribes
+        out.handle_inbound(&panes, &cached).await; // subscribes
         while out.client.as_ref().unwrap().inbox_len() < events.len() {
             tokio::time::timeout(Duration::from_secs(5), out.client.as_mut().unwrap().pump())
                 .await
                 .unwrap()
                 .unwrap();
         }
-        out.handle_inbound(&panes).await;
+        out.handle_inbound(&panes, &cached).await;
+        out.deliver_answers(&cached).await;
+        out.deliver_answers(&spool::read_notes(&hooks_dir)).await;
+        assert!(out.inbound.as_ref().unwrap().pending.contains_key("w1:p1"));
+        old.id = Some("new answer".into());
+        spool::write_note(&hooks_dir, &old).unwrap();
+        out.deliver_answers(&spool::read_notes(&hooks_dir)).await;
+        assert!(out.inbound.as_ref().unwrap().pending.is_empty());
         out.client.take().unwrap().close().await;
 
         // herdr got exactly one prompt, as argv, for the allowlisted pane.
@@ -822,16 +901,17 @@ panes = ["CW/api"]
             .collect();
         assert_eq!(argv, vec!["agent", "prompt", "w1:p1", secret]);
 
-        // Replies: sent, refused (allowlist), status. Nothing for the stranger.
+        // Replies: sent, refused (allowlist), status, answer. Nothing for the stranger.
         let seen = relay.await.unwrap();
         let replies: Vec<&nostr::Event> = seen
             .iter()
             .filter(|e| e.kind.as_u16() == 9 && e.pubkey == bot.public_key())
             .collect();
-        assert_eq!(replies.len(), 3, "{replies:#?}");
+        assert_eq!(replies.len(), 4, "{replies:#?}");
         assert!(replies[0].content.starts_with("📨 sent to `CW/api` on rig"));
         assert!(replies[1].content.contains("allowlist"));
         assert!(replies[2].content.contains("2 agents"));
+        assert!(replies[3].content.contains("previous answer"));
         let stranger_hex = stranger.public_key().to_hex();
         assert!(replies.iter().all(|r| !r
             .tags

@@ -32,6 +32,9 @@ pub struct HookNote {
     pub text: String,
     /// Unix seconds when the hook ran.
     pub at: u64,
+    /// Distinguishes notes written in the same second with identical text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
 }
 
 /// Collapse whitespace to single spaces, trim, cap at `max` chars.
@@ -367,6 +370,7 @@ mod tests {
             kind,
             text: "why".into(),
             at,
+            id: None,
         }
     }
 

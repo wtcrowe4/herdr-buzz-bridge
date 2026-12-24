@@ -164,6 +164,7 @@ mod tests {
             kind: HookKind::Notification,
             text: text.into(),
             at: 42,
+            id: None,
         }
     }
 
