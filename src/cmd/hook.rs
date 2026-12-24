@@ -80,6 +80,7 @@ fn record_into(dir: &Path, pane_id: &str, stdin: impl Read, at: u64) -> Result<(
             kind: input.kind,
             text,
             at,
+            id: Some(uuid::Uuid::new_v4().to_string()),
         },
     )
 }
@@ -158,6 +159,20 @@ mod tests {
             spool::read_notes(tmp.path())["wS:p1"].text,
             "Done.\n\n- a\n- b"
         );
+    }
+
+    #[test]
+    fn identical_stops_have_distinct_ids() {
+        let tmp = tempfile::tempdir().unwrap();
+        let input = json!({"hook_event_name": "Stop", "last_assistant_message": "Done."});
+        feed(tmp.path(), input.clone()).unwrap();
+        let first = spool::read_notes(tmp.path())["wS:p1"].clone();
+        feed(tmp.path(), input).unwrap();
+        let second = spool::read_notes(tmp.path())["wS:p1"].clone();
+        assert_eq!(first.at, second.at);
+        assert_eq!(first.text, second.text);
+        assert!(first.id.is_some());
+        assert_ne!(first.id, second.id);
     }
 
     #[test]
