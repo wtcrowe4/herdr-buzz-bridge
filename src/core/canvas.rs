@@ -58,9 +58,26 @@ fn find_line(text: &str, marker: &str, from: usize) -> Option<(usize, usize)> {
     None
 }
 
+/// Section id of the cheat sheet (kept at the top of the canvas).
+pub const CHEATSHEET_ID: &str = "cheat-sheet";
+
+/// Where a missing section goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    Top,
+    Bottom,
+}
+
 /// Replace this machine's section in `canvas` with `body`, or append it.
 /// Everything outside the section is kept byte-for-byte.
+#[cfg(test)]
 pub fn splice(canvas: &str, machine: &str, body: &str) -> String {
+    splice_at(canvas, machine, body, Place::Bottom)
+}
+
+/// Like [`splice`]; a missing section is inserted at `place`. An existing one
+/// is replaced where it is (someone may have moved it on purpose).
+pub fn splice_at(canvas: &str, machine: &str, body: &str, place: Place) -> String {
     let new = section(machine, body);
     let begin = begin_marker(machine);
     let end = end_marker(machine);
@@ -78,9 +95,23 @@ pub fn splice(canvas: &str, machine: &str, body: &str) -> String {
         // A begin marker without its end (someone edited it by hand): drop the
         // stray marker line, keep their text, and append a fresh section.
         let rest = format!("{}{}", &canvas[..b_start], &canvas[b_end..]);
-        return append(&rest, &new);
+        return insert(&rest, &new, place);
     }
-    append(canvas, &new)
+    insert(canvas, &new, place)
+}
+
+fn insert(canvas: &str, section: &str, place: Place) -> String {
+    match place {
+        Place::Bottom => append(canvas, section),
+        Place::Top => {
+            let rest = canvas.trim_start();
+            if rest.is_empty() {
+                format!("{section}\n")
+            } else {
+                format!("{section}\n\n{rest}")
+            }
+        }
+    }
 }
 
 fn append(canvas: &str, section: &str) -> String {
@@ -283,5 +314,21 @@ mod tests {
         assert!(sch.take("B", t0 + s(15)), "changed, interval passed");
         assert!(!sch.take("B", t0 + s(300)), "unchanged, before refresh");
         assert!(sch.take("B", t0 + s(615)), "refresh");
+    }
+
+    #[test]
+    fn cheat_sheet_goes_on_top_and_stays_put() {
+        let board = splice("# Notes\n", "rig", "TABLE");
+        let with = splice_at(&board, CHEATSHEET_ID, "SHEET", Place::Top);
+        assert!(with.starts_with("<!-- herdr-buzz:begin cheat-sheet -->\n\nSHEET\n\n<!-- herdr-buzz:end cheat-sheet -->\n\n# Notes"), "{with}");
+        // Board updates leave the sheet alone; sheet updates leave the board alone.
+        let b2 = splice(&with, "rig", "TABLE2");
+        assert!(b2.contains("SHEET") && b2.contains("TABLE2") && !b2.contains("TABLE\n"));
+        let s2 = splice_at(&b2, CHEATSHEET_ID, "SHEET2", Place::Top);
+        assert_eq!(s2, b2.replace("SHEET", "SHEET2"));
+        assert_eq!(
+            splice_at("", CHEATSHEET_ID, "S", Place::Top),
+            section(CHEATSHEET_ID, "S") + "\n"
+        );
     }
 }

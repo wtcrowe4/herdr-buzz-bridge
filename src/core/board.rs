@@ -2,10 +2,16 @@
 
 use std::collections::HashMap;
 
+use super::hooks::clean;
 use super::model::{BridgeEvent, EventKind, PaneSnapshot};
+use super::redact::redact;
 
 /// Longest title we put in a message or table cell.
 const MAX_TITLE: usize = 80;
+/// Longest "what it's waiting on" text in a needs-you message.
+const MAX_BLOCKED_DETAIL: usize = 300;
+/// Longest first line of a finished agent's final message.
+const MAX_FINISHED_DETAIL: usize = 200;
 
 /// Escape characters that would break a markdown table cell or inline text.
 fn cell(s: &str) -> String {
@@ -39,7 +45,21 @@ fn title(p: &PaneSnapshot) -> Option<String> {
         .as_deref()
         .map(str::trim)
         .filter(|t| !t.is_empty())
-        .map(|t| cell(&truncate(t, MAX_TITLE)))
+        .map(|t| cell(&truncate(&redact(t), MAX_TITLE)))
+}
+
+/// Agent text for a message: redacted, whitespace flattened, capped, escaped.
+fn agent_text(s: &str, max: usize) -> String {
+    cell(&clean(&redact(s), max))
+}
+
+/// Friendly name: the workspace ("hub") label, plus `/label` for a labelled pane.
+pub fn hub(p: &PaneSnapshot) -> String {
+    let ws = p.workspace_label.as_deref().unwrap_or(&p.workspace_id);
+    match &p.pane_label {
+        Some(l) => format!("{ws}/{l}"),
+        None => ws.to_string(),
+    }
 }
 
 /// Sort for display: workspace order, then pane id.
@@ -79,7 +99,7 @@ pub fn render_board_with(
             cell(p.agent.as_deref().unwrap_or("-")),
             p.state,
             match details.get(&p.pane_id) {
-                Some(d) => format!("⚠️ {}", cell(&truncate(d, MAX_TITLE))),
+                Some(d) => format!("⚠️ {}", agent_text(d, MAX_TITLE)),
                 None => title(p).unwrap_or_default(),
             },
         ));
@@ -87,31 +107,41 @@ pub fn render_board_with(
     out
 }
 
-/// One line per event.
+/// One line per event: who (hub name), what happened, and why when known
+/// (hook note: what a blocked agent waits on; a finished agent's first line).
 pub fn render_event(ev: &BridgeEvent) -> String {
     let p = &ev.pane;
-    let who = format!(
-        "**{}** ({})",
-        cell(&p.display_name()),
-        cell(p.agent.as_deref().unwrap_or("agent"))
+    let name = format!("**{}**", cell(&hub(p)));
+    let tail = format!(
+        " _({} · {})_",
+        cell(p.agent.as_deref().unwrap_or("agent")),
+        cell(&p.pane_id)
     );
-    let what = match ev.kind {
-        EventKind::Blocked => format!("{} {who} is **blocked** — needs you", p.state.emoji()),
-        EventKind::Finished => format!("{} {who} finished ({})", p.state.emoji(), p.state),
-    };
-    let what = match title(p) {
-        Some(t) => format!("{what} · {t}"),
-        None => what,
-    };
-    match ev
+    let detail = ev
         .detail
         .as_deref()
         .map(str::trim)
-        .filter(|d| !d.is_empty())
-    {
-        Some(d) => format!("{what} — “{}”", cell(&truncate(d, MAX_TITLE * 2))),
-        None => what,
-    }
+        .filter(|d| !d.is_empty());
+    let line = match ev.kind {
+        EventKind::Blocked => {
+            let what = format!("🔴 {name} needs you");
+            match (detail, title(p)) {
+                (Some(d), _) => format!("{what}: {}", agent_text(d, MAX_BLOCKED_DETAIL)),
+                (None, Some(t)) => format!("{what} · {t}"),
+                (None, None) => what,
+            }
+        }
+        EventKind::Finished => {
+            let what = format!("{} {name} finished", p.state.emoji());
+            let first = detail.and_then(|d| d.lines().map(str::trim).find(|l| !l.is_empty()));
+            match (first, title(p)) {
+                (Some(l), _) => format!("{what}: “{}”", agent_text(l, MAX_FINISHED_DETAIL)),
+                (None, Some(t)) => format!("{what} · {t}"),
+                (None, None) => what,
+            }
+        }
+    };
+    format!("{line}{tail}")
 }
 
 /// Full channel message for one batch of events from a single poll.
@@ -184,7 +214,7 @@ mod tests {
         };
         assert_eq!(
             render_message("box", &[ev], 0),
-            "`box` 🔴 **ws1/w1:p1** (claude) is **blocked** — needs you · Deploy"
+            "`box` 🔴 **ws1** needs you · Deploy _(claude · w1:p1)_"
         );
     }
 
@@ -202,8 +232,8 @@ mod tests {
         assert_eq!(
             msg,
             "`box` agent updates:\n\
-- ✅ **ws1/w1:p1** (claude) finished (done)\n\
-- ✅ **ws1/reviewer** (claude) finished (done)\n\
+- ✅ **ws1** finished _(claude · w1:p1)_\n\
+- ✅ **ws1/reviewer** finished _(claude · w1:p1)_\n\
 _(+3 updates skipped by rate limit)_"
         );
     }
@@ -218,11 +248,38 @@ _(+3 updates skipped by rate limit)_"
         };
         assert_eq!(
             render_message("box", std::slice::from_ref(&ev), 0),
-            "`box` 🔴 **ws1/w1:p1** (claude) is **blocked** — needs you — “Claude needs your permission to use \\*Bash\\*”"
+            "`box` 🔴 **ws1** needs you: Claude needs your permission to use \\*Bash\\* _(claude · w1:p1)_"
         );
         let details = HashMap::from([("w1:p1".to_string(), "Allow | rm?".to_string())]);
         let md = render_board_with("box", &[ev.pane], &details);
         assert!(md.contains("| ⚠️ Allow \\| rm? |"), "{md}");
+    }
+
+    #[test]
+    fn finished_shows_first_line_and_everything_is_redacted() {
+        let ev = BridgeEvent {
+            kind: EventKind::Finished,
+            from: Some(AgentState::Working),
+            pane: pane("w1:p1", 1, AgentState::Done, None),
+            detail: Some(
+                "\n  Deployed v2 with GH=ghp_abcdefghijklmnopqrstuvwxyz0123\n\nDetails below…"
+                    .into(),
+            ),
+        };
+        assert_eq!(
+            render_event(&ev),
+            "✅ **ws1** finished: “Deployed v2 with GH=\\[redacted token\\]” _(claude · w1:p1)_"
+        );
+        let blocked = BridgeEvent {
+            kind: EventKind::Blocked,
+            detail: Some(format!("Bash: {}", "y".repeat(400))),
+            ..ev
+        };
+        let line = render_event(&blocked);
+        assert!(
+            line.contains(&format!("{}…", "y".repeat(MAX_BLOCKED_DETAIL - 7))),
+            "{line}"
+        );
     }
 
     #[test]
