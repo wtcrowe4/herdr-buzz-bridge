@@ -2,19 +2,21 @@
 //! channel canvas current. Reconnects to the relay with backoff and keeps a
 //! small queue of undelivered messages meanwhile.
 
-use std::collections::VecDeque;
-use std::path::Path;
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use tokio::signal::unix::{signal, SignalKind};
 
-use crate::buzz::relay::RelayClient;
+use crate::buzz::relay::{Membership, RelayClient, BOT_NAME};
 use crate::buzz::{sync_canvas_section, BuzzSink, SyncOutcome};
 use crate::config::{load_keys, Config};
 use crate::core::bridge::Bridge;
 use crate::core::canvas::{board_table, live_body, offline_body};
 use crate::core::hooks::Notes;
+use crate::core::inbound::{self, Decision, Guard, Incoming, Settings, Verb};
+use crate::core::model::PaneSnapshot;
 use crate::herdr::HerdrSource;
 use crate::spool;
 
@@ -23,6 +25,8 @@ const MAX_PENDING: usize = 20;
 const MAX_BACKOFF: Duration = Duration::from_secs(120);
 /// How long a clean shutdown may spend delivering the "stopped" board.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
+/// How often to retry an inbound subscription the relay closed.
+const RESUBSCRIBE_EVERY: Duration = Duration::from_secs(60);
 
 fn unix_now() -> u64 {
     SystemTime::now()
@@ -31,8 +35,17 @@ fn unix_now() -> u64 {
         .unwrap_or(0)
 }
 
-pub async fn run(config_path: &Path, dry_run: bool) -> Result<()> {
+pub async fn run(config_path: &Path, dry_run: bool, enable_inbound: bool) -> Result<()> {
     let cfg = Config::load(config_path)?;
+    let started_at = unix_now();
+    // Inbound needs both switches; say which one is missing.
+    let inbound_state = match (cfg.inbound.enabled, enable_inbound, dry_run) {
+        (true, true, false) => "on",
+        (true, true, true) => "off (not in --dry-run)",
+        (true, false, _) => "off (config enabled; start with --enable-inbound)",
+        (false, true, _) => "off (--enable-inbound given but [inbound] enabled = false)",
+        (false, false, _) => "off",
+    };
     let source = super::herdr_source(&cfg)?;
     let mut bridge = Bridge::new(cfg.machine.clone(), cfg.throttle.to_config());
     let mut schedule = cfg.board.enabled.then(|| cfg.board.schedule());
@@ -45,8 +58,13 @@ pub async fn run(config_path: &Path, dry_run: bool) -> Result<()> {
     let mut out = if dry_run {
         Outbox::Dry
     } else {
-        Outbox::Relay(Box::new(RelayOutbox::new(&cfg)?))
+        let mut r = RelayOutbox::new(&cfg)?;
+        if inbound_state == "on" {
+            r.inbound = Some(InboundState::new(&cfg, &r.keys, started_at)?);
+        }
+        Outbox::Relay(Box::new(r))
     };
+    let mut last_panes: Vec<PaneSnapshot> = Vec::new();
 
     let mut tick = tokio::time::interval(Duration::from_secs(cfg.herdr.poll_interval_secs));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -54,7 +72,7 @@ pub async fn run(config_path: &Path, dry_run: bool) -> Result<()> {
     let mut herdr_down = false;
 
     eprintln!(
-        "herdr-buzz daemon: machine={} poll={}s board={} hook_text={}{}",
+        "herdr-buzz daemon: machine={} poll={}s board={} hook_text={} inbound={}{}",
         cfg.machine,
         cfg.herdr.poll_interval_secs,
         if cfg.board.enabled { "on" } else { "off" },
@@ -63,6 +81,7 @@ pub async fn run(config_path: &Path, dry_run: bool) -> Result<()> {
         } else {
             "off"
         },
+        inbound_state,
         if dry_run { " (dry run)" } else { "" }
     );
 
@@ -84,7 +103,7 @@ pub async fn run(config_path: &Path, dry_run: bool) -> Result<()> {
                 return Ok(());
             }
             Wake::Relay(Err(e)) => out.disconnected(&e),
-            Wake::Relay(Ok(())) => {}
+            Wake::Relay(Ok(())) => out.handle_inbound(&last_panes).await,
             Wake::Tick => {
                 match source.snapshot().await {
                     Ok(panes) => {
@@ -108,6 +127,7 @@ pub async fn run(config_path: &Path, dry_run: bool) -> Result<()> {
                                 out.set_board(live_body(&table, now_unix));
                             }
                         }
+                        last_panes = panes;
                     }
                     Err(e) => {
                         if !herdr_down {
@@ -117,6 +137,7 @@ pub async fn run(config_path: &Path, dry_run: bool) -> Result<()> {
                     }
                 }
                 out.flush().await;
+                out.handle_inbound(&last_panes).await;
             }
         }
     }
@@ -167,6 +188,12 @@ impl Outbox {
         }
     }
 
+    async fn handle_inbound(&mut self, panes: &[PaneSnapshot]) {
+        if let Self::Relay(r) = self {
+            r.handle_inbound(panes).await;
+        }
+    }
+
     fn disconnected(&mut self, e: &anyhow::Error) {
         if let Self::Relay(r) = self {
             r.drop_client(e);
@@ -205,6 +232,81 @@ struct RelayOutbox {
     pending_board: Option<String>,
     backoff: Duration,
     next_attempt: Instant,
+    /// Inbound commands (v0.4); `None` unless both switches are on.
+    inbound: Option<InboundState>,
+}
+
+/// Everything the inbound path keeps between messages.
+struct InboundState {
+    settings: Settings,
+    guard: Guard,
+    display_name: String,
+    herdr_bin: String,
+    log: PathBuf,
+    since: u64,
+    last_subscribe: Option<Instant>,
+}
+
+impl InboundState {
+    fn new(cfg: &Config, keys: &nostr::Keys, started_at: u64) -> Result<Self> {
+        let i = &cfg.inbound;
+        Ok(Self {
+            settings: Settings {
+                machine: cfg.machine.clone(),
+                bot_names: vec![cfg.buzz.display_name.clone(), BOT_NAME.to_string()],
+                bot: keys.public_key().to_hex(),
+                owners: i.owner_hexes()?.into_iter().collect(),
+                panes: i.panes.clone(),
+                max_prompt_chars: i.max_prompt_chars,
+            },
+            guard: Guard::new(started_at, i.max_age_secs, i.rate_max, i.rate_window_secs),
+            display_name: cfg.buzz.display_name.clone(),
+            herdr_bin: cfg.herdr.bin.clone(),
+            log: spool::inbound_log_path()?,
+            since: started_at,
+            last_subscribe: None,
+        })
+    }
+
+    fn audit(&self, ev: &nostr::Event, entry: Audit<'_>) {
+        let author = nostr::ToBech32::to_bech32(&ev.pubkey).unwrap_or_else(|_| ev.pubkey.to_hex());
+        let id = ev.id.to_hex();
+        let line = spool::AuditEntry {
+            at: unix_now(),
+            event_id: &id,
+            author: &author,
+            decision: entry.decision,
+            reason: entry.reason,
+            target: entry.target,
+            prompt_chars: entry.prompt_chars,
+        };
+        eprintln!(
+            "inbound: {} {}{}{} from {author}",
+            entry.decision,
+            entry.target.unwrap_or("-"),
+            entry.reason.map(|r| format!(" ({r})")).unwrap_or_default(),
+            entry
+                .prompt_chars
+                .map(|n| format!(" [{n} chars]"))
+                .unwrap_or_default(),
+        );
+        if let Err(e) = spool::append_audit(&self.log, &line) {
+            eprintln!("inbound: audit log write failed: {e:#}");
+        }
+    }
+}
+
+/// The variable part of one audit line.
+struct Audit<'a> {
+    decision: &'a str,
+    reason: Option<&'a str>,
+    target: Option<&'a str>,
+    prompt_chars: Option<usize>,
+}
+
+/// Inline-code a pane name for a reply.
+fn code(s: &str) -> String {
+    format!("`{}`", s.replace('`', "'"))
 }
 
 impl RelayOutbox {
@@ -220,6 +322,7 @@ impl RelayOutbox {
             pending_board: None,
             backoff: Duration::from_secs(1),
             next_attempt: Instant::now(),
+            inbound: None,
         })
     }
 
@@ -250,12 +353,18 @@ impl RelayOutbox {
                 if let Err(e) = c.publish_profile(&self.display_name).await {
                     eprintln!("warning: {e:#}");
                 }
-                if let Err(e) = c.announce_membership().await {
-                    eprintln!(
-                        "warning: {e:#} (fine if already a member; private channels need an admin to add the bot)"
-                    );
+                // Self-add only when not already a member: re-adding an owner
+                // as `bot` is refused ("cannot demote the last owner").
+                let member = matches!(c.channel_membership().await, Ok(Membership::Member { .. }));
+                if !member {
+                    if let Err(e) = c.announce_membership().await {
+                        eprintln!("warning: {e:#} (private channels need an admin to add the bot)");
+                    }
                 }
                 self.client = Some(c);
+                if let Some(inb) = self.inbound.as_mut() {
+                    inb.last_subscribe = None;
+                }
                 self.backoff = Duration::from_secs(1);
                 true
             }
@@ -302,6 +411,145 @@ impl RelayOutbox {
         self.flush_board().await;
     }
 
+    /// Open (or reopen) the inbound subscription when it is not open.
+    async fn ensure_subscribed(&mut self) {
+        let (Some(inb), Some(client)) = (self.inbound.as_mut(), self.client.as_mut()) else {
+            return;
+        };
+        if client.inbound_open()
+            || inb
+                .last_subscribe
+                .is_some_and(|t| t.elapsed() < RESUBSCRIBE_EVERY)
+        {
+            return;
+        }
+        inb.last_subscribe = Some(Instant::now());
+        match client.subscribe_inbound(inb.since).await {
+            Ok(()) => eprintln!("inbound: listening for commands"),
+            Err(e) => {
+                let e = e.context("inbound subscribe");
+                self.drop_client(&e);
+            }
+        }
+    }
+
+    /// Handle every queued channel message: decide, act, reply, audit.
+    async fn handle_inbound(&mut self, panes: &[PaneSnapshot]) {
+        self.ensure_subscribed().await;
+        let (Some(inb), Some(client)) = (self.inbound.as_mut(), self.client.as_mut()) else {
+            return;
+        };
+        for ev in client.take_inbound() {
+            if ev.kind != nostr::Kind::Custom(9) {
+                continue;
+            }
+            // The relay checked the signature too; never rely on that alone.
+            if ev.verify().is_err() {
+                eprintln!("inbound: bad signature on {}, ignored", ev.id.to_hex());
+                continue;
+            }
+            let author = ev.pubkey.to_hex();
+            let id = ev.id.to_hex();
+            let bot_tag = ["p", inb.settings.bot.as_str()];
+            let msg = Incoming {
+                id: &id,
+                author: &author,
+                created_at: ev.created_at.as_secs(),
+                content: &ev.content,
+                mentions_bot: ev
+                    .tags
+                    .iter()
+                    .any(|t| t.as_slice().iter().take(2).eq(bot_tag.iter())),
+            };
+            let decision = inbound::decide(&mut inb.guard, &inb.settings, &msg, panes, unix_now());
+            let reply = match decision {
+                Decision::Ignore => continue,
+                Decision::Refuse {
+                    reason,
+                    reply,
+                    target,
+                } => {
+                    inb.audit(
+                        &ev,
+                        Audit {
+                            decision: "refused",
+                            reason: Some(&reason),
+                            target: target.as_deref(),
+                            prompt_chars: None,
+                        },
+                    );
+                    if !reply {
+                        continue;
+                    }
+                    match target {
+                        Some(t) => format!("⛔ {}: {reason}", code(&t)),
+                        None => format!("⛔ {reason}"),
+                    }
+                }
+                Decision::Verb(v) => {
+                    let machine = &inb.settings.machine;
+                    let text = match v {
+                        Verb::Status => inbound::status_line(machine, panes),
+                        Verb::Board => board_table(machine, panes, &HashMap::new()),
+                        Verb::Help => inbound::help_text(machine, &inb.display_name),
+                    };
+                    let verb = format!("{v:?}").to_lowercase();
+                    inb.audit(
+                        &ev,
+                        Audit {
+                            decision: "answered",
+                            reason: Some(&verb),
+                            target: None,
+                            prompt_chars: None,
+                        },
+                    );
+                    text
+                }
+                Decision::Prompt {
+                    pane_id,
+                    display,
+                    text,
+                } => {
+                    let chars = text.chars().count();
+                    match crate::herdr::prompt::send(&inb.herdr_bin, &pane_id, &text).await {
+                        Ok(()) => {
+                            inb.audit(
+                                &ev,
+                                Audit {
+                                    decision: "prompted",
+                                    reason: None,
+                                    target: Some(&display),
+                                    prompt_chars: Some(chars),
+                                },
+                            );
+                            format!(
+                                "📨 sent to {} on {} ({chars} chars)",
+                                code(&display),
+                                inb.settings.machine
+                            )
+                        }
+                        Err(e) => {
+                            let why = format!("{e:#}");
+                            inb.audit(
+                                &ev,
+                                Audit {
+                                    decision: "failed",
+                                    reason: Some(&why),
+                                    target: Some(&display),
+                                    prompt_chars: Some(chars),
+                                },
+                            );
+                            format!("⚠️ {}: herdr said {why}", code(&display))
+                        }
+                    }
+                }
+            };
+            if let Err(e) = client.reply(&ev, &reply).await {
+                eprintln!("inbound: reply failed: {e:#}");
+            }
+        }
+    }
+
     async fn flush_board(&mut self) {
         let (Some(body), Some(client)) = (self.pending_board.as_ref(), self.client.as_mut()) else {
             return;
@@ -326,5 +574,154 @@ impl RelayOutbox {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::model::AgentState;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn pane(id: &str, label: &str) -> PaneSnapshot {
+        PaneSnapshot {
+            pane_id: id.into(),
+            workspace_id: "w1".into(),
+            workspace_label: Some("CW".into()),
+            workspace_number: Some(1),
+            pane_label: Some(label.into()),
+            agent: Some("claude".into()),
+            state: AgentState::Idle,
+            title: None,
+        }
+    }
+
+    /// Owner and stranger @mention the bot through a fake relay; a fake herdr
+    /// records what it is asked to do.
+    #[tokio::test]
+    async fn inbound_end_to_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let bot = nostr::Keys::generate();
+        let owner = nostr::Keys::generate();
+        let stranger = nostr::Keys::generate();
+        let key_file = dir.path().join("bot.nsec");
+        std::fs::write(&key_file, bot.secret_key().to_secret_hex()).unwrap();
+        std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        let argv_log = dir.path().join("argv");
+        let herdr = dir.path().join("herdr");
+        std::fs::write(
+            &herdr,
+            format!(
+                "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\0' \"$a\" >> '{}'; done\n",
+                argv_log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&herdr, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let channel = uuid::Uuid::parse_str("00000000-0000-0000-0000-000000000001").unwrap();
+        let started = unix_now();
+        let cmd = |who: &nostr::Keys, text: &str| {
+            buzz_sdk::builders::build_message(
+                channel,
+                text,
+                None,
+                &[bot.public_key().to_hex().as_str()],
+                false,
+                &[],
+                &[],
+            )
+            .unwrap()
+            .sign_with_keys(who)
+            .unwrap()
+        };
+        let secret = "deploy to prod; $(echo hi)";
+        let events = vec![
+            cmd(&owner, &format!("@Herdr Bot rig api {secret}")),
+            cmd(&stranger, "@Herdr Bot rig api rm -rf /"),
+            cmd(&owner, "@Herdr Bot rig web go"),
+            cmd(&owner, "@Herdr Bot rig status"),
+        ];
+        let (url, relay) = crate::buzz::relay::tests::fake_relay_with(&[], events.clone()).await;
+
+        let cfg = Config::parse(&format!(
+            r#"
+machine = "rig"
+[herdr]
+bin = "{}"
+[buzz]
+relay_url = "{url}"
+channel_id = "{channel}"
+key_file = "{}"
+[inbound]
+enabled = true
+owners = ["{}"]
+panes = ["CW/api"]
+"#,
+            herdr.display(),
+            key_file.display(),
+            nostr::ToBech32::to_bech32(&owner.public_key()).unwrap(),
+        ))
+        .unwrap();
+        let mut out = RelayOutbox::new(&cfg).unwrap();
+        let mut inb = InboundState::new(&cfg, &out.keys, started).unwrap();
+        inb.log = dir.path().join("inbound.log");
+        out.inbound = Some(inb);
+
+        let panes = vec![pane("w1:p1", "api"), pane("w1:p2", "web")];
+        out.flush().await; // connect, profile, membership
+        out.handle_inbound(&panes).await; // subscribes
+        while out.client.as_ref().unwrap().inbox_len() < events.len() {
+            tokio::time::timeout(Duration::from_secs(5), out.client.as_mut().unwrap().pump())
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        out.handle_inbound(&panes).await;
+        out.client.take().unwrap().close().await;
+
+        // herdr got exactly one prompt, as argv, for the allowlisted pane.
+        let argv: Vec<String> = std::fs::read_to_string(&argv_log)
+            .unwrap()
+            .split('\0')
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+        assert_eq!(argv, vec!["agent", "prompt", "w1:p1", secret]);
+
+        // Replies: sent, refused (allowlist), status. Nothing for the stranger.
+        let seen = relay.await.unwrap();
+        let replies: Vec<&nostr::Event> = seen
+            .iter()
+            .filter(|e| e.kind.as_u16() == 9 && e.pubkey == bot.public_key())
+            .collect();
+        assert_eq!(replies.len(), 3, "{replies:#?}");
+        assert!(replies[0].content.starts_with("📨 sent to `CW/api` on rig"));
+        assert!(replies[1].content.contains("allowlist"));
+        assert!(replies[2].content.contains("2 agents"));
+        let stranger_hex = stranger.public_key().to_hex();
+        assert!(replies.iter().all(|r| !r
+            .tags
+            .iter()
+            .any(|t| t.as_slice().get(1) == Some(&stranger_hex))));
+
+        // Audit: one line per command, never the prompt text.
+        let log = std::fs::read_to_string(dir.path().join("inbound.log")).unwrap();
+        let decisions: Vec<String> = log
+            .lines()
+            .map(|l| {
+                serde_json::from_str::<serde_json::Value>(l).unwrap()["decision"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(
+            decisions,
+            vec!["prompted", "refused", "refused", "answered"]
+        );
+        assert!(!log.contains("deploy to prod") && !log.contains("rm -rf"));
+        assert!(log.contains(&nostr::ToBech32::to_bech32(&stranger.public_key()).unwrap()));
     }
 }

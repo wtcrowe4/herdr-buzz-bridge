@@ -44,3 +44,25 @@ enabled = true
 min_interval_secs = 15
 # Rewrite at least this often so the "updated" stamp stays truthful.
 refresh_secs = 600
+
+[inbound]
+# v0.4: owners @mention the bot in the channel to prompt an agent:
+#   @Herdr Bot <machine> <pane> <text>      (pane: id, workspace/label, or label)
+#   @Herdr Bot <machine> status|board|help  (read-only)
+# This is remote control of agents that have shell access. It only runs when
+# enabled = true here AND the daemon is started with --enable-inbound.
+enabled = false
+# Pubkeys (npub or hex) whose commands are obeyed. Nobody else, ever.
+owners = []
+# Panes that may receive prompts: "workspace/label", a pane id, "workspace/*",
+# or "*" for every pane.
+# Empty = only the read-only verbs work.
+panes = []
+max_prompt_chars = 2000
+# Per owner: at most rate_max commands per rate_window_secs.
+rate_max = 5
+rate_window_secs = 60
+# Commands older than this (or sent before the daemon started) are ignored.
+max_age_secs = 300
+# Prompts run `<herdr.bin> agent prompt <pane-id> <text>` (argv, no shell).
+# Under systemd, set [herdr] bin to an absolute path if herdr is not on PATH.
