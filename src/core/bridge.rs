@@ -6,11 +6,38 @@ use std::time::Instant;
 use super::board::render_message;
 use super::diff::{diff, index, PaneMap};
 use super::hooks::{HookKind, NoteBook, Notes};
-use super::model::{AgentState, PaneSnapshot};
+use super::model::{pane_matches, AgentState, BridgeEvent, EventKind, PaneSnapshot};
 use super::throttle::{Throttle, ThrottleConfig};
+
+/// Which transitions become chat messages (pane rules, see [`pane_matches`]).
+/// The board is not affected: it always shows every agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotifyRules {
+    pub blocked: Vec<String>,
+    pub finished: Vec<String>,
+}
+
+impl NotifyRules {
+    /// Every transition of every pane (the default).
+    pub fn all() -> Self {
+        Self {
+            blocked: vec!["*".into()],
+            finished: vec!["*".into()],
+        }
+    }
+
+    pub fn wants(&self, ev: &BridgeEvent) -> bool {
+        let rules = match ev.kind {
+            EventKind::Blocked => &self.blocked,
+            EventKind::Finished => &self.finished,
+        };
+        pane_matches(rules, &ev.pane)
+    }
+}
 
 pub struct Bridge {
     machine: String,
+    notify: NotifyRules,
     prev: Option<PaneMap>,
     throttle: Throttle,
     /// Unix seconds each pane was last seen entering `working`.
@@ -18,9 +45,10 @@ pub struct Bridge {
 }
 
 impl Bridge {
-    pub fn new(machine: impl Into<String>, throttle: ThrottleConfig) -> Self {
+    pub fn new(machine: impl Into<String>, throttle: ThrottleConfig, notify: NotifyRules) -> Self {
         Self {
             machine: machine.into(),
+            notify,
             prev: None,
             throttle: Throttle::new(throttle),
             turn_start: HashMap::new(),
@@ -47,7 +75,12 @@ impl Bridge {
         let prev = self.prev.replace(index(panes))?;
         let live: Vec<&str> = panes.iter().map(|p| p.pane_id.as_str()).collect();
         self.throttle.forget_except(&live);
-        let mut admitted = self.throttle.admit(diff(&prev, panes), now)?;
+        // Filter before throttling: muted transitions never use rate budget.
+        let events = diff(&prev, panes)
+            .into_iter()
+            .filter(|ev| self.notify.wants(ev))
+            .collect();
+        let mut admitted = self.throttle.admit(events, now)?;
         let book = self.book(notes, now_unix);
         for ev in &mut admitted.events {
             ev.detail = book.for_event(ev);
@@ -122,7 +155,7 @@ mod tests {
 
     #[test]
     fn first_poll_is_baseline_only() {
-        let mut b = Bridge::new("box", ThrottleConfig::default());
+        let mut b = Bridge::new("box", ThrottleConfig::default(), NotifyRules::all());
         assert_eq!(
             b.step(&[pane("p1", AgentState::Blocked)], Instant::now()),
             None
@@ -131,7 +164,7 @@ mod tests {
 
     #[test]
     fn full_lifecycle() {
-        let mut b = Bridge::new("box", ThrottleConfig::default());
+        let mut b = Bridge::new("box", ThrottleConfig::default(), NotifyRules::all());
         let t0 = Instant::now();
         let s = Duration::from_secs;
         assert_eq!(b.step(&[pane("p1", AgentState::Idle)], t0), None);
@@ -162,7 +195,7 @@ mod tests {
 
     #[test]
     fn finished_message_carries_this_turns_stop_note_only() {
-        let mut b = Bridge::new("box", ThrottleConfig::default());
+        let mut b = Bridge::new("box", ThrottleConfig::default(), NotifyRules::all());
         let t0 = Instant::now();
         let s = Duration::from_secs;
         let none = Notes::new();
@@ -193,7 +226,7 @@ mod tests {
     #[test]
     fn board_details_only_for_blocked_panes() {
         use crate::core::hooks::{HookKind, HookNote};
-        let mut b = Bridge::new("box", ThrottleConfig::default());
+        let mut b = Bridge::new("box", ThrottleConfig::default(), NotifyRules::all());
         let t0 = Instant::now();
         let mut notes = Notes::new();
         for id in ["p1", "p2"] {
@@ -219,7 +252,7 @@ mod tests {
 
     #[test]
     fn pane_that_vanishes_and_returns_is_tracked_fresh() {
-        let mut b = Bridge::new("box", ThrottleConfig::default());
+        let mut b = Bridge::new("box", ThrottleConfig::default(), NotifyRules::all());
         let t0 = Instant::now();
         b.step(&[pane("p1", AgentState::Working)], t0);
         b.step(&[pane("p1", AgentState::Blocked)], t0);
@@ -227,5 +260,40 @@ mod tests {
         // Re-appearing already blocked: reported again despite cooldown,
         // because the dedupe entry was forgotten with the pane.
         assert!(b.step(&[pane("p1", AgentState::Blocked)], t0).is_some());
+    }
+
+    #[test]
+    fn notify_rules_mute_chat_but_not_state() {
+        let notify = NotifyRules {
+            blocked: vec!["*".into()],
+            finished: vec!["ws/w1:p9".into()],
+        };
+        let mut b = Bridge::new("box", ThrottleConfig::default(), notify);
+        let t = Instant::now();
+        let s = Duration::from_secs(1);
+        let both = |a: AgentState, c: AgentState| vec![pane("w1:p1", a), pane("w1:p9", c)];
+        assert_eq!(
+            b.step(&both(AgentState::Working, AgentState::Working), t),
+            None
+        );
+        // p1 finishes: muted. p9 finishes: allowed.
+        let msg = b
+            .step(&both(AgentState::Done, AgentState::Done), t + s)
+            .unwrap();
+        assert!(msg.contains("w1:p9") && !msg.contains("w1:p1"), "{msg}");
+        // Only muted transitions -> no message at all.
+        assert_eq!(
+            b.step(&both(AgentState::Working, AgentState::Done), t + 2 * s),
+            None
+        );
+        assert_eq!(
+            b.step(&both(AgentState::Idle, AgentState::Done), t + 3 * s),
+            None
+        );
+        // Blocked always goes out.
+        let msg = b
+            .step(&both(AgentState::Blocked, AgentState::Done), t + 4 * s)
+            .unwrap();
+        assert!(msg.contains("w1:p1"), "{msg}");
     }
 }

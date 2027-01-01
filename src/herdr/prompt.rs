@@ -67,25 +67,40 @@ fn error_summary(stdout: &[u8], stderr: &[u8]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
-    /// A fake `herdr` that records each argv element on its own line
-    /// (NUL-separated to keep newlines inside arguments intact).
-    fn fake_herdr(dir: &std::path::Path, exit: i32, stdout: &str) -> (String, std::path::PathBuf) {
+    /// A fake `herdr` that records each argv element (NUL-separated, so
+    /// newlines inside arguments survive) and prints `stdout`.
+    pub(crate) fn fake_herdr(
+        dir: &std::path::Path,
+        exit: i32,
+        stdout: &str,
+    ) -> (String, std::path::PathBuf) {
         let log = dir.join("argv");
         let bin = dir.join("herdr");
         std::fs::write(
             &bin,
             format!(
-                "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\0' \"$a\" >> '{}'; done\nprintf '%s' '{}'\nexit {exit}\n",
+                "#!/bin/sh\n[ \"$1\" = __probe ] && exit 0\nfor a in \"$@\"; do printf '%s\\0' \"$a\" >> '{}'; done\nprintf '%s' '{}'\nexit {exit}\n",
                 log.display(),
                 stdout
             ),
         )
         .unwrap();
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700)).unwrap();
+        // A test thread that forks while we hold the script open for writing
+        // makes exec fail with ETXTBSY for a moment; wait until it runs.
+        for _ in 0..100 {
+            match std::process::Command::new(&bin).arg("__probe").status() {
+                Ok(_) => break,
+                Err(e) if e.raw_os_error() == Some(26) => {
+                    std::thread::sleep(std::time::Duration::from_millis(10))
+                }
+                Err(e) => panic!("fake herdr: {e}"),
+            }
+        }
         (bin.display().to_string(), log)
     }
 

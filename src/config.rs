@@ -29,6 +29,8 @@ pub struct Config {
     pub board: BoardSection,
     #[serde(default)]
     pub inbound: InboundSection,
+    #[serde(default)]
+    pub notify: NotifySection,
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
@@ -151,6 +153,37 @@ impl BoardSection {
             Duration::from_secs(self.min_interval_secs),
             Duration::from_secs(self.refresh_secs),
         )
+    }
+}
+
+/// Which transitions post a chat message. Pane rules as for `inbound.panes`:
+/// `*`, `workspace/*`, `workspace/label`, pane id. Empty = never. The board
+/// always shows every agent; this only controls chat messages.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct NotifySection {
+    /// Panes whose `-> blocked` (needs you) transitions are posted.
+    pub blocked_panes: Vec<String>,
+    /// Panes whose `working -> done/idle` transitions are posted.
+    pub finished_panes: Vec<String>,
+}
+
+impl Default for NotifySection {
+    fn default() -> Self {
+        let all = crate::core::bridge::NotifyRules::all();
+        Self {
+            blocked_panes: all.blocked,
+            finished_panes: all.finished,
+        }
+    }
+}
+
+impl NotifySection {
+    pub fn rules(&self) -> crate::core::bridge::NotifyRules {
+        crate::core::bridge::NotifyRules {
+            blocked: self.blocked_panes.clone(),
+            finished: self.finished_panes.clone(),
+        }
     }
 }
 
@@ -355,6 +388,10 @@ key_file = "/tmp/does-not-matter.nsec"
         assert_eq!(c.board.refresh_secs, 600);
         assert!(!c.inbound.enabled);
         assert!(c.inbound.owners.is_empty() && c.inbound.panes.is_empty());
+        assert_eq!(c.notify.rules(), crate::core::bridge::NotifyRules::all());
+        let quiet = Config::parse(&format!("{MIN}\n[notify]\nfinished_panes = []\n")).unwrap();
+        assert_eq!(quiet.notify.blocked_panes, vec!["*".to_string()]);
+        assert!(quiet.notify.finished_panes.is_empty());
     }
 
     #[test]
