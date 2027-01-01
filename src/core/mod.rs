@@ -7,4 +7,5 @@ pub mod diff;
 pub mod hooks;
 pub mod inbound;
 pub mod model;
+pub mod redact;
 pub mod throttle;

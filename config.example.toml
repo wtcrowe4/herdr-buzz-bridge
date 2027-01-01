@@ -44,6 +44,11 @@ enabled = true
 min_interval_secs = 15
 # Rewrite at least this often so the "updated" stamp stays truthful.
 refresh_secs = 600
+# Keep a cheat sheet (same text as `@Herdr Bot help`) at the top of the canvas.
+# With several hosts, turn it on for one only.
+cheatsheet = false
+# Extra markdown for the cheat sheet's Notes section (accounts, house rules).
+cheatsheet_extra = ""
 
 [notify]
 # Which transitions post a chat message. The board always shows every agent;
@@ -74,5 +79,8 @@ rate_max = 5
 rate_window_secs = 60
 # Commands older than this (or sent before the daemon started) are ignored.
 max_age_secs = 300
+# Single host: let `@Herdr Bot <pane> <text>` skip the machine name, and accept
+# workspace names (e.g. `tsh`) as pane names. With several hosts, at most one.
+default_host = false
 # Prompts run `<herdr.bin> agent prompt <pane-id> <text>` (argv, no shell).
 # Under systemd, set [herdr] bin to an absolute path if herdr is not on PATH.
