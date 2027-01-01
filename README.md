@@ -15,7 +15,7 @@ It is not a fork of Buzz.
 
 ## Status
 
-v0.2 — transitions + live board. See [Roadmap](#roadmap).
+v0.3 — transitions, live board, optional Claude Code hook notes. See [Roadmap](#roadmap).
 
 | Command | What it does |
 |---|---|
@@ -23,6 +23,7 @@ v0.2 — transitions + live board. See [Roadmap](#roadmap).
 | `herdr-buzz doctor [--offline]` | Checks config, key permissions, herdr reachability, relay auth (= bot is on the relay roster) and channel membership. |
 | `herdr-buzz daemon [--dry-run]` | Polls herdr, posts `-> blocked` and `working -> done/idle` transitions, and keeps this host's section of the channel canvas current. `--dry-run` prints instead of posting. |
 | `herdr-buzz board` | Prints a markdown table of all agent panes (local only). |
+| `herdr-buzz hook` | Claude Code hook handler (Notification, Stop). Records a local note per pane; see [Claude Code hooks](#claude-code-hooks-optional). |
 
 ## Setup
 
@@ -43,6 +44,52 @@ Run one daemon per herdr host; `machine` labels which host a message came from.
 **Terminal titles are off by default.** Agents put their current task in the terminal title
 (e.g. a ticket, customer or project name). Set `buzz.include_titles = true` only for channels
 where that is fine to share; it applies to messages and the board alike.
+
+## Claude Code hooks (optional)
+
+herdr knows *that* an agent is blocked or finished; Claude Code hooks know *why*. With the
+hooks installed and `buzz.include_hook_text = true`, messages and the board carry it:
+
+```
+`desktop` 🔴 **api/reviewer** (claude) is **blocked** — needs you — “Claude needs your permission to use Bash”
+`desktop` ✅ **api/reviewer** (claude) finished (done) — “Fixed the flaky test; all 56 pass.”
+```
+
+`herdr-buzz hook` reads the hook's JSON on stdin and writes one small note per herdr pane
+(`$HERDR_PANE_ID`) to `$XDG_STATE_HOME/herdr-buzz/hooks/` (dir 0700, files 0600). It never
+touches the network, needs no config, prints nothing and always exits 0, so it cannot slow
+down or redirect Claude Code. Outside herdr it does nothing. It records Notification events
+that mean "waiting on you" (permission prompt, idle prompt, questions) and Stop (the final
+assistant message). SubagentStop is ignored.
+
+The daemon only reads those notes when `buzz.include_hook_text = true` (default `false`:
+it is free text from the agent and can contain code, paths or customer names). A note is
+only attached if it was written during the agent's current turn, so an old message is
+never shown with a new event.
+
+Install by merging this into the `hooks` object of `~/.claude/settings.json` (keep any
+hooks you already have; `herdr-buzz` must be on Claude Code's `PATH`):
+
+```json
+{
+  "hooks": {
+    "Notification": [
+      {
+        "matcher": "permission_prompt|idle_prompt|elicitation_dialog|agent_needs_input",
+        "hooks": [{ "type": "command", "command": "herdr-buzz hook", "async": true, "timeout": 10 }]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [{ "type": "command", "command": "herdr-buzz hook", "async": true, "timeout": 10 }]
+      }
+    ]
+  }
+}
+```
+
+`async` keeps the hook off Claude's critical path. Restart Claude Code sessions to pick it
+up, then `herdr-buzz doctor` shows how many pane notes exist.
 
 ## How it works
 
@@ -74,9 +121,9 @@ mode 0600, the repo is scanned with gitleaks, v0.1 is outbound-only, and termina
 ## Roadmap
 
 - **v0.1** — scaffold, CI, gitleaks; `doctor`; `daemon` posts transitions.
-- **v0.2** — live board on the channel canvas. ← you are here
+- **v0.2** — live board on the channel canvas.
 - **v0.3** — `hook` subcommand for Claude Code Notification/Stop hooks (blocked reason, last
-  message) as optional enrichment; interactive `init` wizard.
+  message) as optional enrichment. ← you are here (interactive `init` wizard moved later)
 - **v0.4** — inbound @mention commands, off by default (`--enable-inbound`, owner allowlist,
   pane allowlist).
 - **v1.0** — release binaries.
@@ -112,10 +159,11 @@ Older relay builds may reject the self-add; then add the bot to the channel as a
 
 ```
 src/core/     pure logic, unit-tested: model, diff, throttle, board (rendering), bridge (poll -> message),
-              canvas (section splice + write schedule)
+              canvas (section splice + write schedule), hooks (hook input, note freshness)
 src/herdr/    HerdrSource trait; socket + CLI impls share one parser
 src/buzz/     BuzzSink trait + canvas CAS sync; RelayClient (WebSocket + NIP-42, events from buzz-sdk)
-src/cmd/      daemon, doctor, board, init
+src/cmd/      daemon, doctor, board, init, hook
+src/spool.rs  hook note files ($XDG_STATE_HOME/herdr-buzz/hooks)
 src/config.rs TOML + validation, XDG paths, key loading (0600 enforced)
 tests/fixtures/  scrubbed real `herdr workspace list` / `pane list` captures
 ```

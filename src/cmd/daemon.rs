@@ -14,7 +14,9 @@ use crate::buzz::{sync_canvas_section, BuzzSink, SyncOutcome};
 use crate::config::{load_keys, Config};
 use crate::core::bridge::Bridge;
 use crate::core::canvas::{board_table, live_body, offline_body};
+use crate::core::hooks::Notes;
 use crate::herdr::HerdrSource;
+use crate::spool;
 
 /// Undelivered messages kept while the relay is down; oldest dropped first.
 const MAX_PENDING: usize = 20;
@@ -34,6 +36,12 @@ pub async fn run(config_path: &Path, dry_run: bool) -> Result<()> {
     let source = super::herdr_source(&cfg)?;
     let mut bridge = Bridge::new(cfg.machine.clone(), cfg.throttle.to_config());
     let mut schedule = cfg.board.enabled.then(|| cfg.board.schedule());
+    // Hook notes are only read at all when they may be posted.
+    let hooks_dir = if cfg.buzz.include_hook_text {
+        Some(spool::hooks_dir()?)
+    } else {
+        None
+    };
     let mut out = if dry_run {
         Outbox::Dry
     } else {
@@ -46,10 +54,15 @@ pub async fn run(config_path: &Path, dry_run: bool) -> Result<()> {
     let mut herdr_down = false;
 
     eprintln!(
-        "herdr-buzz daemon: machine={} poll={}s board={}{}",
+        "herdr-buzz daemon: machine={} poll={}s board={} hook_text={}{}",
         cfg.machine,
         cfg.herdr.poll_interval_secs,
         if cfg.board.enabled { "on" } else { "off" },
+        if cfg.buzz.include_hook_text {
+            "on"
+        } else {
+            "off"
+        },
         if dry_run { " (dry run)" } else { "" }
     );
 
@@ -80,13 +93,19 @@ pub async fn run(config_path: &Path, dry_run: bool) -> Result<()> {
                             herdr_down = false;
                         }
                         let now = Instant::now();
-                        if let Some(msg) = bridge.step(&panes, now) {
+                        let now_unix = unix_now();
+                        let notes = hooks_dir
+                            .as_deref()
+                            .map(spool::read_notes)
+                            .unwrap_or_else(Notes::new);
+                        if let Some(msg) = bridge.step_with(&panes, now, now_unix, &notes) {
                             out.enqueue(msg);
                         }
                         if let Some(sch) = schedule.as_mut() {
-                            let table = board_table(&cfg.machine, &panes);
+                            let details = bridge.board_details(&panes, &notes, now_unix);
+                            let table = board_table(&cfg.machine, &panes, &details);
                             if sch.take(&table, now) {
-                                out.set_board(live_body(&table, unix_now()));
+                                out.set_board(live_body(&table, now_unix));
                             }
                         }
                     }

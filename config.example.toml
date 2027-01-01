@@ -24,6 +24,10 @@ display_name = "Herdr Bot"
 # Post each pane's terminal title. Agents put their current task there, so this
 # can leak task names (project, customer, ticket) into the channel. Off by default.
 include_titles = false
+# Attach Claude Code hook notes (see README "Claude Code hooks"): the permission
+# prompt for blocked agents and the last message of finished ones. Free text
+# from the agent, so it can contain anything. Off by default.
+include_hook_text = false
 
 [throttle]
 # Identical (pane, event) repeats inside this window are dropped.

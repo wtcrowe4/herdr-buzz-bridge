@@ -8,6 +8,7 @@ mod cmd;
 mod config;
 mod core;
 mod herdr;
+mod spool;
 
 use std::path::PathBuf;
 
@@ -42,10 +43,25 @@ enum Command {
     Board,
     /// Create the config dir, a config file and a bot key (never overwrites).
     Init,
+    /// Claude Code hook handler (Notification, Stop): reads hook JSON on stdin
+    /// and records why this pane's agent is blocked / what it said last.
+    /// Local only, prints nothing, always exits 0.
+    Hook {
+        /// Ignored. Accepted so a typo in a hook command can never make this
+        /// exit with an error (exit 2 from a Stop hook keeps Claude working).
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
+        _ignored: Vec<String>,
+    },
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    // The hook path must never fail or print, whatever its argv: handle it
+    // before clap, config or TLS setup.
+    if std::env::args().nth(1).as_deref() == Some("hook") {
+        cmd::hook::run();
+        return Ok(());
+    }
     let cli = Cli::parse();
     // wss:// needs a process-wide rustls provider; nothing else selects one.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
@@ -58,5 +74,9 @@ async fn main() -> Result<()> {
         Command::Doctor { offline } => cmd::doctor::run(&config_path, offline).await,
         Command::Board => cmd::board::run(&config_path).await,
         Command::Init => cmd::init::run(&config_path),
+        Command::Hook { .. } => {
+            cmd::hook::run();
+            Ok(())
+        }
     }
 }

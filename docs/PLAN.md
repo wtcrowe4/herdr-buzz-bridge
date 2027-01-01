@@ -33,6 +33,12 @@ markdown? If they render as text, switch the markers to a less visible form.
 
 ## v0.3 — Claude Code hook enrichment
 
+Status: built. Changes from the sketch below: SubagentStop is not recorded (a
+subagent's last words would mislabel the pane); Notification types that are not
+"waiting on you" (auth, quota) are ignored; hook text has its own switch,
+`buzz.include_hook_text`; notes are tied to the pane's current turn rather than a
+fixed age; the `init` wizard is deferred.
+
 herdr says *that* an agent is blocked; Claude Code hooks say *why*.
 
 - `herdr-buzz hook <event>` reads the hook JSON on stdin (Notification, Stop,

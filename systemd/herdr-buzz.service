@@ -5,16 +5,25 @@
 #   systemctl --user daemon-reload
 #   systemctl --user enable --now herdr-buzz
 #   journalctl --user -u herdr-buzz -f
+#
+# Run it here, not in a herdr pane: a pane would show up on the board itself
+# and die with the herdr session.
 [Unit]
 Description=Herdr Bot: post herdr agent state to Buzz
-After=network-online.target
+After=network-online.target herdr.service
 Wants=network-online.target
 
 [Service]
+# Wait (up to 60s) for herdr's socket, so a boot-time start doesn't burn
+# restarts while the herdr server is still coming up. Adjust the path if you
+# set HERDR_SOCKET_PATH or [herdr].socket.
+ExecStartPre=/usr/bin/timeout 60 /bin/sh -c 'until [ -S %h/.config/herdr/herdr.sock ]; do sleep 2; done'
 ExecStart=%h/.cargo/bin/herdr-buzz daemon
 Restart=on-failure
 RestartSec=10
-# herdr's socket lives under ~/.config/herdr; nothing else is needed.
+# SIGTERM lets the daemon write the "stopped" board marker; it gives itself 5s.
+TimeoutStopSec=15
+# stdout/stderr go to the journal (journalctl --user -u herdr-buzz).
 NoNewPrivileges=yes
 PrivateTmp=yes
 

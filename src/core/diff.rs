@@ -41,6 +41,7 @@ pub fn diff(prev: &PaneMap, next: &[PaneSnapshot]) -> Vec<BridgeEvent> {
                 kind,
                 from: before,
                 pane: pane.clone(),
+                detail: None,
             });
         }
     }

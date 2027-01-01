@@ -6,7 +6,9 @@
 
 use std::time::{Duration, Instant};
 
-use super::board::render_board;
+use std::collections::HashMap;
+
+use super::board::render_board_with;
 use super::model::PaneSnapshot;
 
 /// Marker-safe form of a machine label: `[A-Za-z0-9._-]`, anything else `_`.
@@ -130,9 +132,14 @@ pub fn offline_body(machine: &str, unix_now: u64) -> String {
     )
 }
 
-/// The current board table for `machine`. Same rendering as `herdr-buzz board`.
-pub fn board_table(machine: &str, panes: &[PaneSnapshot]) -> String {
-    render_board(machine, panes)
+/// The current board table for `machine`. Same rendering as `herdr-buzz board`,
+/// plus hook details (pane id -> text) when enabled.
+pub fn board_table(
+    machine: &str,
+    panes: &[PaneSnapshot],
+    details: &HashMap<String, String>,
+) -> String {
+    render_board_with(machine, panes, details)
 }
 
 /// Decides when the canvas section is worth a new revision: when the table
