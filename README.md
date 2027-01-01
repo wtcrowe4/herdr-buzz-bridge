@@ -1,7 +1,8 @@
 # herdr-buzz-bridge
 
 **Herdr Bot** for [Buzz](https://github.com/block/buzz): watches the coding agents running in
-[herdr](https://herdr.dev) and posts to a Buzz channel when one needs you or finishes.
+[herdr](https://herdr.dev), posts to a Buzz channel when one needs you or finishes, and keeps a
+live board of every agent on the channel canvas.
 
 ```
 `desktop` 🔴 **api/reviewer** (claude) is **blocked** — needs you
@@ -14,13 +15,13 @@ It is not a fork of Buzz.
 
 ## Status
 
-v0.1 — transitions only. See [Roadmap](#roadmap).
+v0.2 — transitions + live board. See [Roadmap](#roadmap).
 
 | Command | What it does |
 |---|---|
 | `herdr-buzz init` | Creates `~/.config/herdr-buzz/` (0700), a config file and a bot key (both 0600). Never overwrites. Prints the bot pubkey. |
 | `herdr-buzz doctor [--offline]` | Checks config, key permissions, herdr reachability, relay auth (= bot is on the relay roster) and channel membership. |
-| `herdr-buzz daemon [--dry-run]` | Polls herdr and posts `-> blocked` and `working -> done/idle` transitions. `--dry-run` prints instead of posting. |
+| `herdr-buzz daemon [--dry-run]` | Polls herdr, posts `-> blocked` and `working -> done/idle` transitions, and keeps this host's section of the channel canvas current. `--dry-run` prints instead of posting. |
 | `herdr-buzz board` | Prints a markdown table of all agent panes (local only). |
 
 ## Setup
@@ -52,6 +53,15 @@ where that is fine to share; it applies to messages and the board alike.
   baseline only, so restarting never floods the channel. Repeats of the same (pane, event)
   inside `cooldown_secs` are dropped, and at most `max_messages` go out per `window_secs`;
   anything cut by the rate limit is counted and reported in the next message.
+- **Live board on the canvas.** The channel canvas is one markdown document shared by every
+  host and by people. Each daemon owns only the block between
+  `<!-- herdr-buzz:begin <machine> -->` and `<!-- herdr-buzz:end <machine> -->`: it reads the
+  head, splices its block in (appending it the first time), and writes with Buzz's
+  compare-and-swap (`expected-revision`). If someone else wrote in between it re-reads and
+  retries, so other hosts' tables and human notes are never overwritten. A new revision is only
+  written when the table changed (at most every `board.min_interval_secs`, default 15) or every
+  `board.refresh_secs` (default 600) to keep the "updated" stamp honest. On a clean shutdown
+  the block says the daemon stopped. Turn it off with `board.enabled = false`.
 - **Resilient delivery.** If the relay is down, messages queue (max 20) and the daemon reconnects
   with exponential backoff. Messages the relay explicitly rejects are dropped, not retried.
 
@@ -63,13 +73,15 @@ mode 0600, the repo is scanned with gitleaks, v0.1 is outbound-only, and termina
 
 ## Roadmap
 
-- **v0.1** — scaffold, CI, gitleaks; `doctor`; `daemon` posts transitions. ← you are here
-- **v0.2** — live board on the channel canvas.
+- **v0.1** — scaffold, CI, gitleaks; `doctor`; `daemon` posts transitions.
+- **v0.2** — live board on the channel canvas. ← you are here
 - **v0.3** — `hook` subcommand for Claude Code Notification/Stop hooks (blocked reason, last
   message) as optional enrichment; interactive `init` wizard.
 - **v0.4** — inbound @mention commands, off by default (`--enable-inbound`, owner allowlist,
   pane allowlist).
 - **v1.0** — release binaries.
+
+Design notes for v0.2–v0.4: [docs/PLAN.md](docs/PLAN.md).
 
 ## Development
 
@@ -99,9 +111,10 @@ Older relay builds may reject the self-add; then add the bot to the channel as a
 **Layout** (ports and adapters):
 
 ```
-src/core/     pure logic, unit-tested: model, diff, throttle, board (rendering), bridge (poll -> message)
+src/core/     pure logic, unit-tested: model, diff, throttle, board (rendering), bridge (poll -> message),
+              canvas (section splice + write schedule)
 src/herdr/    HerdrSource trait; socket + CLI impls share one parser
-src/buzz/     BuzzSink trait; RelayClient (WebSocket + NIP-42, events from buzz-sdk)
+src/buzz/     BuzzSink trait + canvas CAS sync; RelayClient (WebSocket + NIP-42, events from buzz-sdk)
 src/cmd/      daemon, doctor, board, init
 src/config.rs TOML + validation, XDG paths, key loading (0600 enforced)
 tests/fixtures/  scrubbed real `herdr workspace list` / `pane list` captures

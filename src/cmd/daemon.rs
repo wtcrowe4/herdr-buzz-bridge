@@ -1,27 +1,39 @@
-//! `daemon`: poll herdr, diff, throttle, post. Reconnects to the relay with
-//! backoff and keeps a small queue of undelivered messages meanwhile.
+//! `daemon`: poll herdr, diff, throttle, post; keep this host's section of the
+//! channel canvas current. Reconnects to the relay with backoff and keeps a
+//! small queue of undelivered messages meanwhile.
 
 use std::collections::VecDeque;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use tokio::signal::unix::{signal, SignalKind};
 
 use crate::buzz::relay::RelayClient;
-use crate::buzz::BuzzSink;
+use crate::buzz::{sync_canvas_section, BuzzSink, SyncOutcome};
 use crate::config::{load_keys, Config};
 use crate::core::bridge::Bridge;
+use crate::core::canvas::{board_table, live_body, offline_body};
 use crate::herdr::HerdrSource;
 
 /// Undelivered messages kept while the relay is down; oldest dropped first.
 const MAX_PENDING: usize = 20;
 const MAX_BACKOFF: Duration = Duration::from_secs(120);
+/// How long a clean shutdown may spend delivering the "stopped" board.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
 
 pub async fn run(config_path: &Path, dry_run: bool) -> Result<()> {
     let cfg = Config::load(config_path)?;
     let source = super::herdr_source(&cfg)?;
     let mut bridge = Bridge::new(cfg.machine.clone(), cfg.throttle.to_config());
+    let mut schedule = cfg.board.enabled.then(|| cfg.board.schedule());
     let mut out = if dry_run {
         Outbox::Dry
     } else {
@@ -34,9 +46,10 @@ pub async fn run(config_path: &Path, dry_run: bool) -> Result<()> {
     let mut herdr_down = false;
 
     eprintln!(
-        "herdr-buzz daemon: machine={} poll={}s{}",
+        "herdr-buzz daemon: machine={} poll={}s board={}{}",
         cfg.machine,
         cfg.herdr.poll_interval_secs,
+        if cfg.board.enabled { "on" } else { "off" },
         if dry_run { " (dry run)" } else { "" }
     );
 
@@ -50,7 +63,11 @@ pub async fn run(config_path: &Path, dry_run: bool) -> Result<()> {
         match wake {
             Wake::Shutdown => {
                 eprintln!("shutting down");
-                out.shutdown().await;
+                let offline = cfg
+                    .board
+                    .enabled
+                    .then(|| offline_body(&cfg.machine, unix_now()));
+                out.shutdown(offline).await;
                 return Ok(());
             }
             Wake::Relay(Err(e)) => out.disconnected(&e),
@@ -62,8 +79,15 @@ pub async fn run(config_path: &Path, dry_run: bool) -> Result<()> {
                             eprintln!("herdr reachable again");
                             herdr_down = false;
                         }
-                        if let Some(msg) = bridge.step(&panes, Instant::now()) {
+                        let now = Instant::now();
+                        if let Some(msg) = bridge.step(&panes, now) {
                             out.enqueue(msg);
+                        }
+                        if let Some(sch) = schedule.as_mut() {
+                            let table = board_table(&cfg.machine, &panes);
+                            if sch.take(&table, now) {
+                                out.set_board(live_body(&table, unix_now()));
+                            }
                         }
                     }
                     Err(e) => {
@@ -99,6 +123,14 @@ impl Outbox {
         }
     }
 
+    /// Replace the canvas section body to deliver (latest wins).
+    fn set_board(&mut self, body: String) {
+        match self {
+            Self::Dry => println!("--- would set canvas section ---\n{body}\n"),
+            Self::Relay(r) => r.pending_board = Some(body),
+        }
+    }
+
     async fn flush(&mut self) {
         if let Self::Relay(r) = self {
             r.flush().await;
@@ -122,8 +154,19 @@ impl Outbox {
         }
     }
 
-    async fn shutdown(self) {
-        if let Self::Relay(r) = self {
+    /// Deliver the "stopped" board (best effort, bounded) and close.
+    async fn shutdown(mut self, offline_board: Option<String>) {
+        if let Some(body) = offline_board {
+            self.set_board(body);
+        }
+        if let Self::Relay(mut r) = self {
+            if r.pending_board.is_some()
+                && tokio::time::timeout(SHUTDOWN_GRACE, r.flush())
+                    .await
+                    .is_err()
+            {
+                eprintln!("shutdown: gave up delivering the final board");
+            }
             if let Some(c) = r.client {
                 c.close().await;
             }
@@ -132,12 +175,15 @@ impl Outbox {
 }
 
 struct RelayOutbox {
+    machine: String,
     relay_url: String,
     channel: uuid::Uuid,
     display_name: String,
     keys: nostr::Keys,
     client: Option<RelayClient>,
     pending: VecDeque<String>,
+    /// Canvas section body not yet written; only the newest matters.
+    pending_board: Option<String>,
     backoff: Duration,
     next_attempt: Instant,
 }
@@ -145,12 +191,14 @@ struct RelayOutbox {
 impl RelayOutbox {
     fn new(cfg: &Config) -> Result<Self> {
         Ok(Self {
+            machine: cfg.machine.clone(),
             relay_url: cfg.buzz.relay_url.clone(),
             channel: cfg.channel_uuid()?,
             display_name: cfg.buzz.display_name.clone(),
             keys: load_keys(&cfg.buzz.key_file).context("loading bot key")?,
             client: None,
             pending: VecDeque::new(),
+            pending_board: None,
             backoff: Duration::from_secs(1),
             next_attempt: Instant::now(),
         })
@@ -229,6 +277,33 @@ impl RelayOutbox {
                         self.drop_client(&e);
                         return;
                     }
+                }
+            }
+        }
+        self.flush_board().await;
+    }
+
+    async fn flush_board(&mut self) {
+        let (Some(body), Some(client)) = (self.pending_board.as_ref(), self.client.as_mut()) else {
+            return;
+        };
+        match sync_canvas_section(client, &self.machine, body).await {
+            Ok(SyncOutcome::Written) => {
+                eprintln!("canvas: board updated");
+                self.pending_board = None;
+            }
+            Ok(SyncOutcome::Unchanged) => self.pending_board = None,
+            Ok(SyncOutcome::GaveUp) => {
+                eprintln!("canvas: kept losing write races; retrying next poll");
+            }
+            Err(e) => {
+                let text = format!("{e:#}");
+                if text.contains("relay rejected event") {
+                    // e.g. the bot may not write this channel's canvas.
+                    eprintln!("canvas write rejected, dropping: {text}");
+                    self.pending_board = None;
+                } else {
+                    self.drop_client(&e);
                 }
             }
         }
